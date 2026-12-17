@@ -1511,5 +1511,94 @@ assert.equal(pKpB.sessions.get('kp-1').events.length, 2)
 assert.equal(pKpB.sessions.has('kp-fail'), true)
 console.log('knownPeers dropped despite export failure ok')
 
+
+// ── Quiesce gate + late-write guard after closed ──────────────────────────
+const sharedLG = path.join(root, 'shared-late-guard')
+const lgDirA = path.join(root, 'lg-a')
+const lgDirB = path.join(root, 'lg-b')
+for (const dir of [lgDirA, lgDirB]) await fsp.mkdir(dir, { recursive: true })
+const pLgA = new FakePersistence()
+const rLgA = new FakeRegistry()
+const pLgB = new FakePersistence()
+const rLgB = new FakeRegistry()
+await rLgA.create(lgDirA, 'Late Guard')
+await rLgB.create(lgDirB, 'Late Guard')
+const lgCtxA = makeCtx(pLgA, rLgA)
+const lgCtxB = makeCtx(pLgB, rLgB)
+let lgActive = false
+lgCtxB.waterfall = async (name, _payload, next) => {
+  if (name === 'workspace/session-activity') return lgActive ? [{ kind: 'turn' }] : []
+  return next()
+}
+const lgA = new SyncEngine({
+  ctx: lgCtxA,
+  config: { stateDir: path.join(root, 'state-lg-a'), syncDir: sharedLG, deviceName: 'A' },
+  log,
+})
+const lgB = new SyncEngine({
+  ctx: lgCtxB,
+  config: { stateDir: path.join(root, 'state-lg-b'), syncDir: sharedLG, deviceName: 'B' },
+  log,
+})
+await lgA.init()
+await lgB.init()
+const keyLG = Object.keys(lgA.state.workspaces)[0]
+pLgA.addSession('lg-1', lgDirA, [{ type: 'user/message', text: 'one' }])
+await lgA.sync('lg-a1')
+await lgB.sync('lg-b1')
+await lgA.closeWorkspace(keyLG)
+const lgSealFile = path.join(
+  sharedLG, 'meta', 'lifecycle-seals', safeSegment(keyLG), `${safeSegment(lgB.state.deviceId)}.json`,
+)
+// While activity exists, the participant must not seal yet.
+lgActive = true
+await lgB.sync('lg-b-active')
+assert.equal(await pathExists(lgSealFile), false)
+assert.equal(lgB.state.workspaces[keyLG].sealing, true)
+lgActive = false
+await lgB.sync('lg-b-idle')
+assert.equal(await pathExists(lgSealFile), true)
+// Finish the three-phase close (committing + ack) so state becomes closed.
+await lgA.sync('lg-a-commit')
+await lgB.sync('lg-b-ack')
+await lgA.sync('lg-a-close')
+let lgLife = JSON.parse(await fsp.readFile(
+  path.join(sharedLG, 'meta', 'lifecycle', `${safeSegment(keyLG)}.json`), 'utf8',
+))
+assert.equal(lgLife.state, 'closed')
+const lgGen = lgLife.generation
+// B writes a new event after acking, but before it has seen closed.
+pLgB.appendEvents('lg-1', [{ type: 'user/message', text: 'late after ack' }])
+await lgB.sync('lg-b-late')
+assert.equal(lgB.state.workspaces[keyLG].detached, undefined)
+assert.equal(lgB.state.workspaces[keyLG].lateGeneration, lgGen)
+assert.equal(rLgB.list().length, 1)
+assert.equal(pLgB.sessions.get('lg-1').events.length, 2)
+assert.equal(JSON.parse(await fsp.readFile(
+  path.join(sharedLG, 'meta', 'lifecycle', `${safeSegment(keyLG)}.json`), 'utf8',
+)).state, 'closed')
+// Creator sees the late report: reverts closed -> closing with a new generation,
+// imports the late event, then the normal three-phase close runs again.
+await lgA.sync('lg-a-sees-late')
+lgLife = JSON.parse(await fsp.readFile(
+  path.join(sharedLG, 'meta', 'lifecycle', `${safeSegment(keyLG)}.json`), 'utf8',
+))
+assert.equal(lgLife.state, 'closing')
+assert.equal(lgLife.generation, lgGen + 1)
+assert.equal(pLgA.sessions.get('lg-1').events.length, 2)
+assert.equal(pLgA.sessions.get('lg-1').events[1].text, 'late after ack')
+await lgB.sync('lg-b-reseal')
+await lgA.sync('lg-a-commit-again')
+await lgB.sync('lg-b-ack-again')
+await lgA.sync('lg-a-close-again')
+lgLife = JSON.parse(await fsp.readFile(
+  path.join(sharedLG, 'meta', 'lifecycle', `${safeSegment(keyLG)}.json`), 'utf8',
+))
+assert.equal(lgLife.state, 'closed')
+await lgB.sync('lg-b-purge')
+assert.equal(pLgB.sessions.has('lg-1'), false)
+assert.equal(lgB.state.workspaces[keyLG].detached, true)
+console.log('quiesce gate + late-write guard ok')
+
 console.log('logs', logs.slice(-6))
 console.log('OK')

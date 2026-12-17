@@ -446,6 +446,10 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.on('agent/pre-step', (payload, next) => {
     if (engine.config.enabled === false) return next()
     const sessionId = payload?.agent?.session?.id ?? payload?.agent?.id
+    if (engine.isSessionClosingHold(sessionId)) {
+      log('warn', `blocked a step on ${sessionId}: its workspace is closing sync`)
+      return Promise.resolve({ kind: 'reject' })
+    }
     if (!engine.isPartial(sessionId)) return next()
     log('warn', `blocked a step on ${sessionId}: its remaining events have not synced yet`)
     return Promise.resolve({ kind: 'reject' })
