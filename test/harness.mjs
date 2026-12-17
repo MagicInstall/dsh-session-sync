@@ -892,6 +892,16 @@ const sealB = JSON.parse(await fsp.readFile(sealBFile, 'utf8'))
 assert.equal(sealB.generation, life.generation)
 assert.equal(sealB.sessions['life-1'], 2)
 assert.equal((await readLife()).state, 'closing')
+// The participant hides the workspace (and its session rows) as soon as it
+// sees closing, without touching any data.
+const bHiddenState = (await llb.workspaceSyncStates()).find(item => item.key === keyL)
+assert.equal(bHiddenState?.closing, true)
+assert.equal(bHiddenState?.hidden, true)
+assert.equal(bHiddenState?.isOwner, false)
+assert.equal(bHiddenState?.hiddenSessionIds.includes('life-1'), true)
+const aClosingState = (await lla.workspaceSyncStates()).find(item => item.key === keyL)
+assert.equal(aClosingState?.hidden, false)
+assert.equal(lla.state.workspaces[keyL].detached, undefined)
 
 // A comes back online before C has sealed: it imports B's increment but must
 // keep waiting for C — the set is not closed yet.
@@ -909,10 +919,23 @@ assert.equal(llc.state.workspaces[keyL].detached, undefined)
 assert.equal(rLC.list().length, 1)
 
 // Once every participant has sealed and its increments have arrived, the
-// workspace becomes `closed`.
+// creator publishes `committing` and waits for each participant to confirm
+// that exact seal. Only after those acks does it become `closed`.
 await lla.sync('life-a-online')
 assert.equal(pLA.sessions.get('life-1').events.length, 2)
 assert.equal(pLA.sessions.get('life-1').events[1].text, 'from B while A offline')
+life = await readLife()
+assert.equal(life.state, 'committing')
+await llb.sync('life-b-commit-ack')
+await llc.sync('life-c-commit-ack')
+assert.equal((await readLife()).state, 'committing')
+const ackB = JSON.parse(await fsp.readFile(
+  path.join(sharedL, 'meta', 'lifecycle-acks', safeSegment(keyL), `${safeSegment(llb.state.deviceId)}.json`),
+  'utf8',
+))
+assert.equal(ackB.generation, life.generation)
+assert.equal(ackB.sessions['life-1'], 2)
+await lla.sync('life-a-close')
 life = await readLife()
 assert.equal(life.state, 'closed')
 assert.equal(typeof life.closedAt, 'string')
@@ -986,6 +1009,8 @@ const bState = bStates.find(item => item.key === keyL)
 assert.equal(bState?.isOwner, false)
 assert.equal(bState?.ownerName, 'A')
 assert.equal(bState?.closed, false)
+assert.equal(bState?.hidden, false)
+assert.deepEqual(bState?.hiddenSessionIds, [])
 
 await llc.sync('life-c-reopened')
 assert.equal(pLC.sessions.get('life-1').events.length, 2)
@@ -1377,6 +1402,11 @@ assert.equal(JSON.parse(await fsp.readFile(swSealFile, 'utf8')).sessions['sw-1']
 await swA.sync('sw-a-catchup')
 assert.equal(pSwA.sessions.get('sw-1').events.length, 2)
 assert.equal(pSwA.sessions.get('sw-1').events[1].text, 'after seal')
+assert.equal(JSON.parse(await fsp.readFile(
+  path.join(sharedSW, 'meta', 'lifecycle', `${safeSegment(keySW)}.json`), 'utf8',
+)).state, 'committing')
+await swB.sync('sw-b-commit-ack')
+await swA.sync('sw-a-close')
 assert.equal(JSON.parse(await fsp.readFile(
   path.join(sharedSW, 'meta', 'lifecycle', `${safeSegment(keySW)}.json`), 'utf8',
 )).state, 'closed')

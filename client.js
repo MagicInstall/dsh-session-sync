@@ -334,6 +334,7 @@ window.__ModuleLoader__.load({
 
     const ROW_ATTRIBUTE = 'data-session-sync-workspace';
     const BADGE_ATTRIBUTE = 'data-session-sync-badge';
+    const HIDDEN_ATTRIBUTE = 'data-session-sync-hidden';
     const SYNC_GLYPHS = {
       // A cloud with a check: this workspace is part of the sync set.
       included: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
@@ -493,12 +494,39 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * A participant hides a workspace while its creator is closing sync. This
+     * is only a UI hide (attribute + stylesheet) — no session data is touched,
+     * and removing the closing state brings the rows right back.
+     */
+    function decorateClosingVisibility() {
+      const hiddenWorkspaces = new Set();
+      const hiddenSessions = new Set();
+      for (const [workspaceId, item] of store.state.workspaces) {
+        if (item?.closing !== true || item?.isOwner === true) continue;
+        hiddenWorkspaces.add(workspaceId);
+        for (const sessionId of item?.hiddenSessionIds ?? []) hiddenSessions.add(sessionId);
+      }
+      const rows = document.querySelectorAll(
+        '[data-row-key^="workspace:"], [data-row-key^="session:"], [' + HIDDEN_ATTRIBUTE + ']',
+      );
+      for (const row of rows) {
+        const key = row.getAttribute('data-row-key') ?? '';
+        let hide = false;
+        if (key.startsWith('workspace:')) hide = hiddenWorkspaces.has(key.slice('workspace:'.length));
+        else if (key.startsWith('session:')) hide = hiddenSessions.has(key.slice('session:'.length));
+        if (hide) row.setAttribute(HIDDEN_ATTRIBUTE, 'closing');
+        else if (row.getAttribute(HIDDEN_ATTRIBUTE) === 'closing') row.removeAttribute(HIDDEN_ATTRIBUTE);
+      }
+    }
+
     let decorateTimer = null;
     function scheduleDecorate() {
       if (decorateTimer !== null) return;
       decorateTimer = setTimeout(() => {
         decorateTimer = null;
         decorateWorkspaceRows();
+        decorateClosingVisibility();
       }, 50);
     }
 
@@ -1874,6 +1902,16 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'session-sync: dictionaries');
       const t = ctx.locale.bind(NS);
       translateFn = t;
+      const hideStyle = document.createElement('style');
+      hideStyle.setAttribute('data-session-sync', 'closing-hide');
+      hideStyle.textContent = '[data-session-sync-hidden="closing"]{display:none!important}';
+      document.head.appendChild(hideStyle);
+      ctx.effect(() => () => {
+        hideStyle.remove();
+        for (const row of document.querySelectorAll('[' + HIDDEN_ATTRIBUTE + ']')) {
+          row.removeAttribute(HIDDEN_ATTRIBUTE);
+        }
+      }, 'session-sync: closing hide');
       try {
         ctx.effect(() => {
           if (typeof ctx.locale.subscribe !== 'function') return () => {};
@@ -1952,9 +1990,9 @@ window.__ModuleLoader__.load({
           }
           for (const node of mutation.addedNodes) {
             if (node.nodeType !== 1) continue;
-            if (node.matches?.('[data-row-key^="workspace:"]')
-              || node.querySelector?.('[data-row-key^="workspace:"]') !== null
-              || node.closest?.('[data-row-key^="workspace:"]') !== null) {
+            if (node.matches?.('[data-row-key^="workspace:"], [data-row-key^="session:"]')
+              || node.querySelector?.('[data-row-key^="workspace:"], [data-row-key^="session:"]') !== null
+              || node.closest?.('[data-row-key^="workspace:"], [data-row-key^="session:"]') !== null) {
               scheduleDecorate();
               return;
             }
