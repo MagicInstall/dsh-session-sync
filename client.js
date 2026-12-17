@@ -113,6 +113,12 @@ window.__ModuleLoader__.load({
       dockUnavailable: '同步状态不可用：{error}',
       dockDisabled: '同步已关闭',
       dockLastSync: '上次同步：{time}',
+      dockShortHealthy: '正常',
+      dockShortPartials: '未同步完',
+      dockShortError: '异常',
+      dockShortDisabled: '已关闭',
+      dockShortLoading: '读取中',
+      dockShortNever: '尚未同步',
     };
     const en = {
       badge: 'Session is not fully synced',
@@ -223,6 +229,12 @@ window.__ModuleLoader__.load({
       dockUnavailable: 'Sync status unavailable: {error}',
       dockDisabled: 'Sync is off',
       dockLastSync: 'Last sync: {time}',
+      dockShortHealthy: 'OK',
+      dockShortPartials: 'Incomplete',
+      dockShortError: 'Error',
+      dockShortDisabled: 'Off',
+      dockShortLoading: 'Loading',
+      dockShortNever: 'Not synced',
     };
 
     const store = {
@@ -1134,6 +1146,13 @@ window.__ModuleLoader__.load({
               : partialCount > 0 ? t('dockPartials', { count: partialCount })
                 : neverSynced ? t('statusNever')
                   : t('dockHealthy');
+      const shortText = disabled
+        ? t('dockShortDisabled')
+        : unavailable || problem ? t('dockShortError')
+          : !state.ready ? t('dockShortLoading')
+            : partialCount > 0 ? t('dockShortPartials')
+              : neverSynced ? t('dockShortNever')
+                : t('dockShortHealthy');
       const lastSync = state.health.lastSyncAt === null
         ? null
         : t('dockLastSync', { time: formatTime(state.health.lastSyncAt) });
@@ -1164,7 +1183,7 @@ window.__ModuleLoader__.load({
         style: {
           width: 8, height: 8, borderRadius: '50%', flex: 'none',
           background: toneColor,
-          ...(wide ? { marginLeft: 'auto' } : { position: 'absolute', top: 3, right: 3 }),
+          ...(wide ? {} : { position: 'absolute', top: 3, right: 3 }),
         },
       });
       const railBadge = !wide && tone === 'warn'
@@ -1183,7 +1202,7 @@ window.__ModuleLoader__.load({
       const countBadge = wide && tone === 'warn'
         ? h('span', {
           style: {
-            flex: 'none', marginLeft: 'auto', minWidth: 18, height: 18,
+            flex: 'none', minWidth: 18, height: 18,
             padding: '0 5px', boxSizing: 'border-box', borderRadius: 9,
             background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 14%, var(--dsw-alias-bg-layer-1, #ffffff))',
             border: '1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 45%, transparent)',
@@ -1193,6 +1212,23 @@ window.__ModuleLoader__.load({
           },
         }, String(partialCount))
         : null;
+      const shortLabel = wide
+        ? h('span', {
+          'aria-hidden': true,
+          style: {
+            flex: 'none', fontSize: 11, lineHeight: '16px', whiteSpace: 'nowrap',
+            color: 'var(--dsw-alias-label-secondary, #555555)',
+          },
+        }, shortText)
+        : null;
+      const statusView = wide
+        ? h('span', {
+          style: {
+            flex: 'none', marginLeft: 'auto',
+            display: 'inline-flex', alignItems: 'center', gap: 5,
+          },
+        }, indicator, shortLabel, countBadge)
+        : (railBadge ?? indicator);
 
       return h('div', {
         style: {
@@ -1261,7 +1297,7 @@ window.__ModuleLoader__.load({
             stroke: 'currentColor', strokeWidth: 1.5,
             strokeLinecap: 'round', strokeLinejoin: 'round',
           })),
-          countBadge ?? railBadge ?? indicator,
+          statusView,
         ),
       );
     }

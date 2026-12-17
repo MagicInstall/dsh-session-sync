@@ -133,7 +133,7 @@
 - 展开时是 42px 的整行：云朵图标 + 「同步」+ 下拉箭头 + 右侧状态；折叠成 56px 图标栏时是 36px 图标按钮，状态点/数字叠在右上角。同步行用 `wide` 切换两种布局。
 - 宿主只在当前 Peer 可以新建会话时渲染这一行（`canStartSession`）；没有新建会话权限时它和 New Session 一起消失。
 - `sidebar.session.action` 是 HOC，别的插件也会包这一行。官方 `@deepseek-ai/dsh-deepseek-chat-import` 以默认 order 0 在外层追加一个 38px 导入按钮，本插件 order 20 在内层；两者同时启用时导入按钮会与本插件的列并排，列宽减去 38px（New Session 与同步行都变窄）。当前 profile 没有启用 chat-import；以后同时使用时可以接受这种并排，或调整 order 后重新检查。
-- 状态来自和侧栏云朵图标同一个 5 秒轮询。`GET /partials` 同时返回 `enabled`、`lastError`、`lastSyncAt`，加上 `partials.size`，得到灰（尚未读到 / 本次启动后尚未同步 / 同步关闭）、绿（正常）、琥珀（有未同步完的会话，数字是会话数）、红（最近一次同步或轮询失败）四种状态；悬停只显示短标题和状态，有上次同步时间时再加一行，避免把整段状态塞进可访问名称。
+- 状态来自和侧栏云朵图标同一个 5 秒轮询。`GET /partials` 同时返回 `enabled`、`lastError`、`lastSyncAt`，加上 `partials.size`，得到灰（尚未读到 / 本次启动后尚未同步 / 同步关闭）、绿（正常）、琥珀（有未同步完的会话，数字是会话数）、红（最近一次同步或轮询失败）四种状态；圆点右侧另有 11px 短标签（正常 / 未同步完 / 异常 / 已关闭 / 尚未同步 / 读取中，标记为 aria-hidden，完整状态仍由按钮 aria-label 承担），悬停再补上次同步时间，避免把整段状态塞进可访问名称。
 - 点击打开的是和插件详情页同一个操作菜单。入口用 `openPluginMenu(anchor, 'session', { rail: !wide })` 把按钮矩形和触发元素写进内存 store，菜单仍在 `shell.overlay` 里固定定位；折叠/展开侧栏时会把已打开的菜单关掉。
 - 侧栏入口没有复制引擎逻辑：菜单里的动作仍然走 `POST /plugins/session-sync/ops` 和 `/workspaces`。
 
