@@ -22,7 +22,9 @@ window.__ModuleLoader__.load({
       workspaceClosed: '已关闭同步（创建者 {owner}）',
       workspaceClosing: '已关闭同步，等待参与设备封印（还有增量未回传）',
       workspaceClosingWait: '创建者正在关闭此工作区，等活动结束后自动继续',
-      workspaceClosingNote: '等待关闭',
+      workspaceExcludedNote: '已排除',
+      workspaceClosingNote: '关闭中',
+      workspaceClosingWaitNote: '等待关闭',
       workspaceOwner: '创建者：{owner}',
       excludeWorkspace: '仅在本机排除同步',
       includeWorkspace: '恢复本机同步',
@@ -141,7 +143,9 @@ window.__ModuleLoader__.load({
       workspaceClosed: 'Sync closed by its creator ({owner})',
       workspaceClosing: 'Sync closed; waiting for participating devices to seal (increments outstanding)',
       workspaceClosingWait: 'The creator is closing this workspace; it will continue after activity ends',
-      workspaceClosingNote: 'Closing soon',
+      workspaceExcludedNote: 'Excluded',
+      workspaceClosingNote: 'Closing',
+      workspaceClosingWaitNote: 'Waiting',
       workspaceOwner: 'Creator: {owner}',
       excludeWorkspace: 'Exclude on this machine only',
       includeWorkspace: 'Resume on this machine',
@@ -420,11 +424,18 @@ window.__ModuleLoader__.load({
     }
 
     const NOTE_ATTRIBUTE = 'data-session-sync-note';
+    // included / closed have no note. The other states get a 3-4 character
+    // note; the full explanation remains in the badge tooltip and menu.
+    const STATE_NOTE_KEYS = {
+      excluded: 'workspaceExcludedNote',
+      closing: 'workspaceClosingNote',
+      closingWait: 'workspaceClosingWaitNote',
+    };
 
-    /** A 4-5 character note beside the waiting badge, with the full text in title. */
-    function applyClosingNote(text, state, workspaceId) {
+    function applyStateNote(text, state, workspaceId) {
       let note = text.querySelector(`:scope > [${NOTE_ATTRIBUTE}]`);
-      if (state !== 'closingWait') {
+      const key = STATE_NOTE_KEYS[state];
+      if (key === undefined) {
         if (note !== null) note.remove();
         return;
       }
@@ -432,12 +443,14 @@ window.__ModuleLoader__.load({
         note = document.createElement('span');
         note.setAttribute(NOTE_ATTRIBUTE, '');
         note.style.cssText = 'flex:none;margin-inline-start:1px;font-size:11px;line-height:14px;'
-          + 'color:var(--dsw-alias-state-warn-primary,#d97706);white-space:nowrap;';
+          + 'color:' + (state === 'excluded'
+            ? 'var(--dsw-alias-label-tertiary,#8a8a8a)'
+            : 'var(--dsw-alias-state-warn-primary,#d97706)') + ';white-space:nowrap;';
         text.appendChild(note);
       }
       const t = translate();
-      note.textContent = t('workspaceClosingNote');
-      note.title = t('workspaceClosingWait', { owner: workspaceOwnerName(workspaceId) });
+      note.textContent = t(key);
+      note.title = t(workspaceLabelKey(state), { owner: workspaceOwnerName(workspaceId) });
     }
 
     /**
@@ -470,7 +483,7 @@ window.__ModuleLoader__.load({
           badge.setAttribute('aria-label', label);
           badge.title = label;
         }
-        applyClosingNote(text, state, workspaceId);
+        applyStateNote(text, state, workspaceId);
         return;
       }
       if (badge !== null) badge.remove();
@@ -522,7 +535,7 @@ window.__ModuleLoader__.load({
         badge.style.background = 'transparent';
       });
       text.appendChild(badge);
-      applyClosingNote(text, state, workspaceId);
+      applyStateNote(text, state, workspaceId);
     }
 
     function decorateWorkspaceRows() {
