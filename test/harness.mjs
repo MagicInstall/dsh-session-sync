@@ -128,8 +128,14 @@ class FakeWorkspace {
 }
 
 class FakeRegistry {
-  constructor() { this.workspaces = [] }
+  constructor() { this.workspaces = []; this.archived = []; this.activeArchiveIds = new Set() }
   list() { return this.workspaces }
+  get archivedSessionIds() { return [...this.archived] }
+  async archiveSession(id) {
+    if (this.activeArchiveIds.has(id)) throw new Error('active session')
+    if (!this.archived.includes(id)) this.archived.push(id)
+  }
+  async unarchiveSession(id) { this.archived = this.archived.filter(item => item !== id) }
   async create(dir, title) {
     const real = await fsp.realpath(dir)
     const existing = this.workspaces.find(workspace => workspace.path === real)
@@ -1205,6 +1211,81 @@ assert.equal(closeLz2.ok, true)
 assert.equal(closeLz2.closed, true)
 assert.equal(closeLz2.closing, undefined)
 console.log('device lease + explicit creator promotion ok')
+
+
+// ── Archive state sync (DSH workspace domain archivedSessionIds) ───────────
+const sharedAR = path.join(root, 'shared-archive')
+const arDirA = path.join(root, 'archive-a')
+const arDirB = path.join(root, 'archive-b')
+for (const dir of [arDirA, arDirB]) await fsp.mkdir(dir, { recursive: true })
+const pArchA = new FakePersistence()
+const rArchA = new FakeRegistry()
+const pArchB = new FakePersistence()
+const rArchB = new FakeRegistry()
+await rArchA.create(arDirA, 'Archive Project')
+await rArchB.create(arDirB, 'Archive Project')
+const archA = new SyncEngine({
+  ctx: makeCtx(pArchA, rArchA),
+  config: { stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
+  log,
+})
+const archB = new SyncEngine({
+  ctx: makeCtx(pArchB, rArchB),
+  config: { stateDir: path.join(root, 'state-ar-b'), syncDir: sharedAR, deviceName: 'B' },
+  log,
+})
+await archA.init()
+await archB.init()
+pArchA.addSession('arch-1', arDirA, [{ type: 'user/message', text: 'archive me' }])
+await archA.sync('arch-a1')
+await archB.sync('arch-b1')
+assert.equal(pArchB.sessions.get('arch-1').events.length, 1)
+assert.deepEqual([...rArchB.archivedSessionIds], [])
+
+// A archives the session (the same thing archiveAllSessions does per id).
+await rArchA.archiveSession('arch-1')
+assert.deepEqual([...rArchA.archivedSessionIds], ['arch-1'])
+await archA.sync('arch-a-archive')
+const archiveFileA = JSON.parse(await fsp.readFile(
+  path.join(sharedAR, 'meta', 'archive', `${safeSegment(archA.state.deviceId)}.json`), 'utf8',
+))
+assert.equal(archiveFileA.records['arch-1'].archived, true)
+assert.ok(Number.isFinite(archiveFileA.records['arch-1'].at))
+await archB.sync('arch-b-archive')
+assert.equal(rArchB.archivedSessionIds.includes('arch-1'), true)
+
+// B unarchives: A follows the newer decision after its next sync.
+await rArchB.unarchiveSession('arch-1')
+await archB.sync('arch-b-unarchive')
+await archA.sync('arch-a-unarchive')
+assert.equal(rArchA.archivedSessionIds.includes('arch-1'), false)
+
+// An active local session cannot be archived yet: the remote archive decision
+// is retried on the next pass after the session becomes idle.
+await rArchA.archiveSession('arch-1')
+await archA.sync('arch-a-archive-again')
+rArchB.activeArchiveIds.add('arch-1')
+await archB.sync('arch-b-archive-active')
+assert.equal(rArchB.archivedSessionIds.includes('arch-1'), false)
+rArchB.activeArchiveIds.delete('arch-1')
+await archB.sync('arch-b-archive-idle')
+assert.equal(rArchB.archivedSessionIds.includes('arch-1'), true)
+
+// archiveSeen is persisted: after B unarchives, recreating A from the same
+// state must not treat its stale archive as a fresh local action.
+await rArchB.unarchiveSession('arch-1')
+await archB.sync('arch-b-unarchive-2')
+const archAReload = new SyncEngine({
+  ctx: makeCtx(pArchA, rArchA),
+  config: { stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
+  log,
+})
+await archAReload.prepare()
+await archAReload.sync('arch-a-reload')
+assert.equal(rArchA.archivedSessionIds.includes('arch-1'), false)
+await archB.sync('arch-b-after-reload')
+assert.equal(rArchB.archivedSessionIds.includes('arch-1'), false)
+console.log('archive state sync ok')
 
 console.log('logs', logs.slice(-6))
 console.log('OK')

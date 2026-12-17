@@ -158,6 +158,17 @@
 
 `knownPeers` 只在一轮导出完全没有失败时更新，所以失败的轮次会在下一次继续按全量重试。新设备是否出现取决于它写入的 `meta/devices/<id>.json` 是否已被其他机器看到，跨机文件同步有延迟时最多等一个同步周期。
 
+## 归档状态同步
+
+DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archivedSessionIds` 里（单个会话归档和“归档工作区”= `archiveAllSessions` 都写这个集合），不在会话日志里，所以单独同步：
+
+- 共享目录 `meta/archive/<device>.json` = `{ v, deviceId, updatedAt, records: { sessionId: { archived: boolean, at: number } } }`。只有每台机器自己的文件。
+- 每轮 `syncArchiveState()`（`importSessions` 之后调用，`init` 也会调用）：读本机 `workspaceRegistry.archivedSessionIds` 与上次记录的 `state.archiveSeen` 做差 → 本机新发生的归档/取消归档写成自己的 record（`at = Date.now()`）；然后合并所有设备的 records（按 `at`、再用 deviceId 决胜的 last-writer-wins），对与本地不同的会话调用 `workspaceRegistry.archiveSession(id)` / `unarchiveSession(id)`，成功后更新 `archiveSeen`，避免把远端决定回写成自己的新动作造成乒乓。
+- 归档遇到本机正在使用的会话时 `archiveSession` 会拒绝（`WorkspaceActiveSessionError`）；捕获后不更新 `archiveSeen`，下一次同步重试，直到会话空闲归档成功。未知会话（尚未同步到本机）同样留待下次。
+- `state.archiveSeen` 持久化在本地 `state.json`，重启不会把旧的归档状态当成新动作覆盖掉别端更新的取消归档决定。升级前已经归档的会话在第一次同步会被当作本机的初始决定发布，从而传播给其他端。
+- DSH 的归档/取消归档会写 workspace domain，不会触发 `session/flush`；`index.js` 另监听 `domain/changed`（`domain === 'workspace' && table === '' && put` 且带 `archivedSessionIds`）→ `engine.scheduleFlushSync()`，让本机归档能较快进入同步（默认 15s 防抖 + 对端 autoSyncMs 轮询）。
+- 归档状态只表示 DSH 的归档集合；它不改变 lifecycle/创建者/lease，不触发 close 或删除。`archiveAllSessions` 就是对工作区当时每个未归档会话 id 各写一条决定。后来新导入的会话 id 不在已归档集合里，会正常显示；再点一次“归档所有会话”即可。
+
 ## 冲突
 
 导入一批事件时，如果本机在同一区间已有不同的事件（说明两台机器都从同一个点继续了对话），插件不会覆盖任何一方：写入 `meta/conflicts/` 记录，跳过该会话并保留增量文件。此时可以用 `/sync` 查看冲突，并手动决定保留哪边（当前版本不自动合并）。
@@ -252,6 +263,7 @@
 - `/sync verify` 会读取双方 catalog，报告计数不一致或本机缺失的会话。
 - 工作区排除：harness 覆盖导出跳过与 outbox 清理、导入跳过且不 ACK、恢复后从头补齐、按名称/路径/本机 id 解析；`/sync` 文本标注“仅本机排除同步”，`workspaceSyncStates()` 返回 `excluded`。
 - 新设备加入：harness 覆盖 A、B 完成同步并回收 A 的批次后 C 才安装；A 因 `newPeers` + `gcRemoved` 从 seq 0 重发，C 完整导入 3 条事件；C 被记入 `knownPeers` 后下一轮导出恢复为 0 个会话。
+- 归档状态同步：harness 覆盖 A 归档后写 `meta/archive/<A>.json`（`records['arch-1'].archived === true`）、B 下一轮同步调用 `archiveSession` 后 `archivedSessionIds` 含该会话；B 取消归档 → A 跟随；B 的会话仍在活动时 `archiveSession` 拒绝、下一轮空闲后重试成功；A 从同一 state 重建（`archiveSeen` 持久化）不会把旧的归档重新发布、覆盖 B 的取消归档。`index.js` 的 `domain/changed` 监听负责缩短本机归档的同步延迟。
 - 设备租约与显式创建者接管：harness 覆盖参与者 B 租约过期后 A 回收自己批次并把 B 从 knownPeers 去掉、B 续期回来触发 `forceFull` 后补齐；创建者 A 租约过期时 B 的 outbox 不被回收、owner 不变；`forgetDevice(A)` 后 B.sync 仍不自动接管；`becomeCreator()` 显式改 owner 并 `generation+1`；休眠参与者不再挡 `closeWorkspace`（无参与者 → 直接 closed）。路由覆盖 `action:'become-creator'` 与 tool `become_creator`。
 - 创建者与关闭同步：harness 覆盖 A 首次同步认领 lifecycle、B/C 不认领；B 关闭被拒绝；A 关闭进入 closing（本机保留工作区/会话，尚未清 outbox）；A「离线」期间 B 新增 1 条增量并在 closing 下导出、写 `meta/lifecycle-seals/<key>/<B>.json`（`{generation, sessions:{life-1:2}}`），B/C 的本地副本仍在；A 上线 sync 先导入 B 的增量，但 C 未封印时仍停在 closing；C 封印后 A 的下一轮才到 closed 且清空 outbox、删除 seals；之后 B/C 同步删除本地会话目录、注销工作区、清空 outbox、记录不再发布、状态显示为已移除；A 重开后 outbox 批次从 seq 0 且 `localEndSeq` 为完整计数（2）；B/C 随后按记忆路径重建工作区并完整导入；`generation` 递增（closing 2 → reopen 3）；closing 状态可 `reopen` 取消；`close(..., {force:true})` 跳过等待直接 closed 并让对端清理。路由测试覆盖 POST `action: close|reopen`、`closing` 状态（有 peer 映射时返回 `closing:true`）、`force:true` 强制封印、非法 action 400、初始 `owner/isOwner/closed/closing` 字段，以及 tool 的 close→closing→force→closed 路径；客户端关闭态徽标（琥珀色云朵+三点）与菜单「强制封印」项只做了语法检查，未做浏览器自动化验证；创建者云朵皇冠变体（四种状态）已用 qlmanage 渲染 SVG 预览确认。三端回收用例额外覆盖：排除状态发布、GC 跳过已排除对端、仍等待未排除对端确认、恢复后对端完整重发、被回收的历史重新补回，以及排除后 catalog 仍保留最后 seq（离线副本显示“未同步完”、本机排除后解除阻塞）。
 - 路由：`test/routes.mjs` 覆盖结构化注入行（global + meta）、重复 emit 去重、无 token 403、GET partials 返回工作区状态、POST 切换排除/恢复、405 与 400 分支，以及 `/sync exclude` 和 `session_sync.include` 的接线。

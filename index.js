@@ -98,6 +98,15 @@ export function apply(ctx, config) {
     engine.scheduleFlushSync()
   }))
 
+  // Archiving and unarchiving are written to the workspace domain, not to a
+  // session log, so session/flush never fires for them. Nudge a sync when the
+  // domain's archivedSessionIds set changes so the state reaches peers soon.
+  ctx.effect(() => ctx.on('domain/changed', (change) => {
+    if (change?.domain !== 'workspace' || change.table !== '' || change.operation !== 'put') return
+    if (!Array.isArray(change.value?.archivedSessionIds)) return
+    engine.scheduleFlushSync()
+  }))
+
   const commands = engine.service('commands')
   if (commands !== undefined && typeof commands.register === 'function') {
     try {
