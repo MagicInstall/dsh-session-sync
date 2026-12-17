@@ -179,7 +179,7 @@ Agent 也可以调用 `session_sync` 工具执行同样的操作。
 
 ## 自动更新
 
-自动更新从 **0.16.0** 开始提供（0.15.0 及更早版本还没有更新器，需要手动安装一次 0.16.0）。它只更新**插件自身的代码**（当前安装目录里的 `package.json`、`index.js`、`client.js`、`lib/`、`locale/`、`docs/`、`README.md`、`icon.svg` 等发布包文件），不会改动会话、同步目录或项目文件。
+自动更新从 **0.16.0** 开始提供；0.15.0 及更早版本还没有更新器，需要手动安装一次 0.16.1 或更高版本。0.16.1 修复了由 HMR 重载触发的更新检查无法自己重载的问题（会报 `HMR transactions cannot be nested`，之前遇到时只显示“已安装，重启 DSH 后生效”）。它只更新**插件自身的代码**（当前安装目录里的 `package.json`、`index.js`、`client.js`、`lib/`、`locale/`、`docs/`、`README.md`、`icon.svg` 等发布包文件），不会改动会话、同步目录或项目文件。
 
 1. 本机从未检查过更新时，插件在启动约 20 秒后检查一次；之后按 `updateCheckMs`（默认 6 小时）检查 `updateUrl`。上次检查时间保存在本机状态里，重启不会让检查变频繁。`autoUpdate: false` 或 `updateCheckMs: 0` 关闭后台检查（仍可手动检查）。
 2. 只接受版本号比当前 `package.json` 新的正式版本（`tag_name` 形如 `vX.Y.Z`，忽略 draft 和 prerelease）。发布中的 `dsh-session-sync-<版本>.zip`（或唯一的 zip 资源）先按 GitHub 给出的 `digest` 做 SHA-256 校验，再检查包名、版本、`package.json`、`index.js`、`client.js`，以及 zip 内没有绝对路径、`..`、符号链接、隐藏文件或 `test/`、`node_modules/` 目录。

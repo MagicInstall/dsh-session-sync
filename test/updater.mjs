@@ -6,6 +6,7 @@
  * temporary plugin directory; the real plugin directory is never touched.
  */
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { promises as fsp } from 'node:fs'
 import os from 'node:os'
@@ -301,8 +302,43 @@ assert.equal(compareVersions('garbage', '1.0.0'), null)
   await assert.rejects(fsp.access(path.join(dir, 'lib', 'added.js')))
   assert.equal(await fsp.readFile(path.join(dir, '.git', 'HEAD'), 'utf8'), 'ref: refs/heads/main\n')
   assert.equal(JSON.parse(await fsp.readFile(path.join(dir, 'package.json'), 'utf8')).version, '0.16.1')
-  manager.dispose()
+manager.dispose()
   manager2.dispose()
+}
+
+/* ------------------------------------------------------------------ */
+/* a check that inherits an HMR transaction context must still reload  */
+/* ------------------------------------------------------------------ */
+{
+  const parent = path.join(root, 'nested-hmr-context')
+  const dir = await makePlugin(parent, '0.15.0')
+  const stateDir = path.join(parent, 'state')
+  const zip = makeZip(releaseFiles('0.16.0'))
+  const { fetchImpl } = makeFetch(releasePayload('0.16.0', zip), zip)
+  const context = new AsyncLocalStorage()
+  let reconcileCalls = 0
+  const hmr = {
+    executing: context,
+    runExclusive(operation) {
+      if (context.getStore()) {
+        return Promise.reject(new Error('HMR transactions cannot be nested'))
+      }
+      return Promise.resolve().then(() => context.run(true, operation))
+    },
+    async reconcileProfile() {
+      reconcileCalls += 1
+      return { warnings: [], pending: [] }
+    },
+  }
+  const manager = makeManager(dir, stateDir, { fetchImpl, service: () => hmr })
+  // This mirrors a check timer created while HMR is applying a profile
+  // recomposition: timers retain that transaction's AsyncLocalStorage store.
+  const result = await context.run(true, () => manager.check({ install: true, reason: 'test' }))
+  assert.equal(result.outcome, 'updated')
+  assert.equal(result.status.restartRequired, false)
+  assert.equal(result.status.reloadError, null)
+  assert.equal(reconcileCalls, 1)
+  manager.dispose()
 }
 
 /* ------------------------------------------------------------------ */

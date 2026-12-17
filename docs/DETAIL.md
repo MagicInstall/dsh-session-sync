@@ -196,7 +196,7 @@
 
 ## 自动更新
 
-`lib/updater.js` 的 `UpdateManager` 负责插件自身文件的更新，不参与会话同步。`index.js` 在 `apply()` 中创建它（`packageDir` 是 `import.meta.url` 所在目录，状态目录用 `engine.stateDir`），挂到 `engine.updater`，在 `ctx.effect` 里 `dispose()`，并在初始化末尾 `updater.start()`。自动更新从 0.16.0 开始存在；更早版本需手动安装一次 0.16.0。
+`lib/updater.js` 的 `UpdateManager` 负责插件自身文件的更新，不参与会话同步。`index.js` 在 `apply()` 中创建它（`packageDir` 是 `import.meta.url` 所在目录，状态目录用 `engine.stateDir`），挂到 `engine.updater`，在 `ctx.effect` 里 `dispose()`，并在初始化末尾 `updater.start()`。自动更新从 0.16.0 开始存在；更早版本需手动安装一次。0.16.1 修复了由 HMR 重载触发的更新检查的嵌套事务问题：这类检查的定时器继承了 hmr 的 AsyncLocalStorage 上下文，直接调用 `hmr.runExclusive()` 会被拒绝（`HMR transactions cannot be nested`）。现在 `reload()` 检测到 `hmr.executing.getStore()` 有值时会先用 `hmr.executing.exit()` 退出该上下文再排队，新事务会排在当前事务之后。
 
 ### 触发与状态
 
@@ -246,4 +246,4 @@
 - 浏览器实测（headless Chrome，令牌通过 CDP 注入）：无 meta 的页面能重新发现地址并轮询成功；伪造过期 token 时先 403、重新发现后再 200；云朵菜单的排除/恢复会发 POST、更新徽标并显示通知。
 - 桌面应用仍需重启一次才能拿到新的启动注入载荷；桌面窗口内的实际视觉未自动化验证。
 - 尚未在第二台真实 Mac 上验证：首次配对、iCloud 跨机同步延迟、真实工作区重指向。
-- 自动更新：`test/updater.mjs` 离线覆盖 semver 比较、zip 路径穿越/隐藏目录/test 目录/符号链接/重复条目/损坏 zip 拒绝、包名和版本校验、正常安装并保留 `.git`/`test/`、连续升级时删除上一版多余文件、SHA-256 不符和 HTTP 403 时保持原安装并记录错误、无 HMR 时 `installed + alreadyInstalled` 不重复下载、重启后清除 `restartRequired`、HMR 抛错/警告时的状态，以及自动定时器触发和 dispose 停止。`test/routes.mjs` 覆盖 `/partials` 带 `update`、`POST /ops {action:'update'}` 对不可达更新源返回失败并写入 `update.lastError`。真实 GitHub 发布源的端到端升级和真实 HMR 重载结果仍需发布 0.16.0 后在运行中的 DSH 上确认。
+- 自动更新：`test/updater.mjs` 离线覆盖 semver 比较、zip 路径穿越/隐藏目录/test 目录/符号链接/重复条目/损坏 zip 拒绝、包名和版本校验、正常安装并保留 `.git`/`test/`、连续升级时删除上一版多余文件、SHA-256 不符和 HTTP 403 时保持原安装并记录错误、无 HMR 时 `installed + alreadyInstalled` 不重复下载、重启后清除 `restartRequired`、HMR 抛错/警告时的状态，以及自动定时器触发和 dispose 停止。`test/routes.mjs` 覆盖 `/partials` 带 `update`、`POST /ops {action:'update'}` 对不可达更新源返回失败并写入 `update.lastError`。真实运行验证：用本地 HTTP 发布源（非 GitHub）在运行中的 DSH 上从 0.16.0 升级到 0.16.1 时，发现由 profile 重载事务内的定时器触发检查会得到 `HMR transactions cannot be nested`（安装成功但停在 restartRequired）；修复后再次以同样方式从 0.16.1 升级到 0.16.2，自动下载、校验、交换目录、`hmr.reconcileProfile()` 重载和状态（`restartRequired: false`、`lastReloadAt` 有值）全部在约 0.75 秒内完成。真实 GitHub 发布源已确认自动检查能读到 latest 元数据；发布后的完整替换流程使用同一 GitHub Release JSON/zip 格式，由本地发布源测试覆盖。
