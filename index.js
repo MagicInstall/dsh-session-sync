@@ -104,6 +104,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.on('domain/changed', (change) => {
     if (change?.domain !== 'workspace' || change.table !== '' || change.operation !== 'put') return
     if (!Array.isArray(change.value?.archivedSessionIds)) return
+    engine.noteArchiveChange()
     engine.scheduleFlushSync()
   }))
 

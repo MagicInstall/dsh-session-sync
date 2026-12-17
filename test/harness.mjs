@@ -1251,6 +1251,7 @@ const archiveFileA = JSON.parse(await fsp.readFile(
 ))
 assert.equal(archiveFileA.records['arch-1'].archived, true)
 assert.ok(Number.isFinite(archiveFileA.records['arch-1'].at))
+assert.equal(typeof archiveFileA.pluginVersion, 'string')
 await archB.sync('arch-b-archive')
 assert.equal(rArchB.archivedSessionIds.includes('arch-1'), true)
 
@@ -1285,7 +1286,200 @@ await archAReload.sync('arch-a-reload')
 assert.equal(rArchA.archivedSessionIds.includes('arch-1'), false)
 await archB.sync('arch-b-after-reload')
 assert.equal(rArchB.archivedSessionIds.includes('arch-1'), false)
+// Forget must drop the device's archive record as well, or the forgotten
+// device would keep voting in the archive LWW merge.
+assert.equal((await archB.forgetDevice(archA.state.deviceId)).ok, true)
+assert.equal(await pathExists(path.join(
+  sharedAR, 'meta', 'archive', `${safeSegment(archA.state.deviceId)}.json`,
+)), false)
 console.log('archive state sync ok')
+
+
+// ── Regression: close must not treat a conflict as drained ─────────────────
+const sharedCF = path.join(root, 'shared-conflict-close')
+const cfDirA = path.join(root, 'cf-a')
+const cfDirB = path.join(root, 'cf-b')
+for (const dir of [cfDirA, cfDirB]) await fsp.mkdir(dir, { recursive: true })
+const pCfA = new FakePersistence()
+const rCfA = new FakeRegistry()
+const pCfB = new FakePersistence()
+const rCfB = new FakeRegistry()
+await rCfA.create(cfDirA, 'Conflict Close')
+await rCfB.create(cfDirB, 'Conflict Close')
+const cfA = new SyncEngine({
+  ctx: makeCtx(pCfA, rCfA),
+  config: { stateDir: path.join(root, 'state-cf-a'), syncDir: sharedCF, deviceName: 'A' },
+  log,
+})
+const cfB = new SyncEngine({
+  ctx: makeCtx(pCfB, rCfB),
+  config: { stateDir: path.join(root, 'state-cf-b'), syncDir: sharedCF, deviceName: 'B' },
+  log,
+})
+await cfA.init()
+await cfB.init()
+const keyCF = Object.keys(cfA.state.workspaces)[0]
+const cfLifecycle = path.join(sharedCF, 'meta', 'lifecycle', `${safeSegment(keyCF)}.json`)
+pCfA.addSession('cf-1', cfDirA, [
+  { type: 'user/message', text: 'base0' },
+  { type: 'user/message', text: 'base1' },
+])
+await cfA.sync('cf-a1')
+await cfB.sync('cf-b1')
+assert.equal(pCfB.sessions.get('cf-1').events.length, 2)
+pCfA.appendEvents('cf-1', [{ type: 'user/message', text: 'A-new' }])
+pCfB.appendEvents('cf-1', [{ type: 'user/message', text: 'B-new' }])
+const cfClose = await cfA.closeWorkspace(keyCF)
+assert.equal(cfClose.closing, true)
+await cfB.sync('cf-b2')
+await cfA.sync('cf-a2')
+assert.equal(JSON.parse(await fsp.readFile(cfLifecycle, 'utf8')).state, 'closing')
+assert.ok(cfA.conflictSessions.has('cf-1'))
+assert.equal(pCfA.sessions.get('cf-1').events[2].text, 'A-new')
+console.log('conflict-aware close drain ok')
+
+// ── Regression: events written after a seal are still exported ─────────────
+const sharedSW = path.join(root, 'shared-seal-write')
+const swDirA = path.join(root, 'sw-a')
+const swDirB = path.join(root, 'sw-b')
+for (const dir of [swDirA, swDirB]) await fsp.mkdir(dir, { recursive: true })
+const pSwA = new FakePersistence()
+const rSwA = new FakeRegistry()
+const pSwB = new FakePersistence()
+const rSwB = new FakeRegistry()
+await rSwA.create(swDirA, 'Seal Write')
+await rSwB.create(swDirB, 'Seal Write')
+const swA = new SyncEngine({
+  ctx: makeCtx(pSwA, rSwA),
+  config: { stateDir: path.join(root, 'state-sw-a'), syncDir: sharedSW, deviceName: 'A' },
+  log,
+})
+const swB = new SyncEngine({
+  ctx: makeCtx(pSwB, rSwB),
+  config: { stateDir: path.join(root, 'state-sw-b'), syncDir: sharedSW, deviceName: 'B' },
+  log,
+})
+await swA.init()
+await swB.init()
+const keySW = Object.keys(swA.state.workspaces)[0]
+pSwA.addSession('sw-1', swDirA, [{ type: 'user/message', text: 'first' }])
+await swA.sync('sw-a1')
+await swB.sync('sw-b1')
+await swA.closeWorkspace(keySW)
+await swB.sync('sw-b-seal')
+const swSealFile = path.join(sharedSW, 'meta', 'lifecycle-seals', safeSegment(keySW), `${safeSegment(swB.state.deviceId)}.json`)
+assert.equal(JSON.parse(await fsp.readFile(swSealFile, 'utf8')).sessions['sw-1'], 1)
+// B writes again after sealing; this must still be exported and refresh the seal.
+pSwB.appendEvents('sw-1', [{ type: 'user/message', text: 'after seal' }])
+await swB.sync('sw-b-after-seal-write')
+assert.ok((await swB.outboxStats()).files > 0)
+assert.equal(JSON.parse(await fsp.readFile(swSealFile, 'utf8')).sessions['sw-1'], 2)
+await swA.sync('sw-a-catchup')
+assert.equal(pSwA.sessions.get('sw-1').events.length, 2)
+assert.equal(pSwA.sessions.get('sw-1').events[1].text, 'after seal')
+assert.equal(JSON.parse(await fsp.readFile(
+  path.join(sharedSW, 'meta', 'lifecycle', `${safeSegment(keySW)}.json`), 'utf8',
+)).state, 'closed')
+console.log('seal-refresh export ok')
+
+// ── Regression: reopening during closing must really upload from seq 0 ─────
+const sharedRW = path.join(root, 'shared-reopen-closing')
+const rwDirA = path.join(root, 'rw-a')
+const rwDirB = path.join(root, 'rw-b')
+for (const dir of [rwDirA, rwDirB]) await fsp.mkdir(dir, { recursive: true })
+const pRwA = new FakePersistence()
+const rRwA = new FakeRegistry()
+const pRwB = new FakePersistence()
+const rRwB = new FakeRegistry()
+await rRwA.create(rwDirA, 'Reopen Closing')
+await rRwB.create(rwDirB, 'Reopen Closing')
+const rwA = new SyncEngine({
+  ctx: makeCtx(pRwA, rRwA),
+  config: { stateDir: path.join(root, 'state-rw-a'), syncDir: sharedRW, deviceName: 'A' },
+  log,
+})
+const rwB = new SyncEngine({
+  ctx: makeCtx(pRwB, rRwB),
+  config: { stateDir: path.join(root, 'state-rw-b'), syncDir: sharedRW, deviceName: 'B' },
+  log,
+})
+await rwA.init()
+await rwB.init()
+const keyRW = Object.keys(rwA.state.workspaces)[0]
+pRwA.addSession('rw-1', rwDirA, [{ type: 'user/message', text: 'one' }])
+await rwA.sync('rw-a1')
+await rwB.sync('rw-b1')
+await rwA.closeWorkspace(keyRW)
+const rwReopened = await rwA.reopenWorkspace(keyRW)
+assert.equal(rwReopened.ok, true)
+const rwLife = JSON.parse(await fsp.readFile(
+  path.join(sharedRW, 'meta', 'lifecycle', `${safeSegment(keyRW)}.json`), 'utf8',
+))
+assert.equal(rwLife.state, 'open')
+const rwOutbox = path.join(sharedRW, 'out', safeSegment(rwA.state.deviceId), safeSegment('rw-1'))
+const rwBatches = (await fsp.readdir(rwOutbox).catch(() => [])).filter(name => name.endsWith('.jsonl.zst')).sort()
+assert.ok(rwBatches.length > 0, 'reopen during closing must upload from seq 0')
+assert.equal(unpackBatch(await fsp.readFile(path.join(rwOutbox, rwBatches[0]))).meta.fromSeq, 0)
+assert.equal(rwA.state.export['rw-1']?.seq, 1)
+await rwB.sync('rw-b2')
+assert.equal(pRwB.sessions.get('rw-1').events.length, 1)
+console.log('reopen-during-closing upload ok')
+
+// ── Regression: an export failure must not keep a dormant peer "known" ─────
+const sharedKP = path.join(root, 'shared-knownpeers')
+const kpDirA = path.join(root, 'kp-a')
+const kpDirB = path.join(root, 'kp-b')
+for (const dir of [kpDirA, kpDirB]) await fsp.mkdir(dir, { recursive: true })
+const pKpA = new FakePersistence()
+const rKpA = new FakeRegistry()
+const pKpB = new FakePersistence()
+const rKpB = new FakeRegistry()
+await rKpA.create(kpDirA, 'Known Peers')
+await rKpB.create(kpDirB, 'Known Peers')
+const kpA = new SyncEngine({
+  ctx: makeCtx(pKpA, rKpA),
+  config: { stateDir: path.join(root, 'state-kp-a'), syncDir: sharedKP, deviceName: 'A' },
+  log,
+})
+const kpB = new SyncEngine({
+  ctx: makeCtx(pKpB, rKpB),
+  config: { stateDir: path.join(root, 'state-kp-b'), syncDir: sharedKP, deviceName: 'B' },
+  log,
+})
+await kpA.init()
+await kpB.init()
+const keyKP = Object.keys(kpA.state.workspaces)[0]
+pKpA.addSession('kp-1', kpDirA, [{ type: 'user/message', text: 'one' }])
+await kpA.sync('kp-a1')
+await kpB.sync('kp-b1')
+assert.equal(pKpB.sessions.get('kp-1').events.length, 1)
+// B goes dormant.
+const kpBDeviceFile = path.join(sharedKP, 'meta', 'devices', `${safeSegment(kpB.state.deviceId)}.json`)
+const kpBDevice = JSON.parse(await fsp.readFile(kpBDeviceFile, 'utf8'))
+kpBDevice.lastSeenAt = '2001-01-01T00:00:00.000Z'
+await fsp.writeFile(kpBDeviceFile, JSON.stringify(kpBDevice))
+// A gains a new event plus a session whose export fails, so failures > 0 while
+// GC (dormant B) already removes A's un-acked batch.
+pKpA.appendEvents('kp-1', [{ type: 'user/message', text: 'two' }])
+pKpA.addSession('kp-fail', kpDirA, [{ type: 'user/message', text: 'x' }])
+const kpOriginalOpen = pKpA.open
+pKpA.open = async function openForTest(id, access) {
+  if (id === 'kp-fail' && access === 'read') throw new Error('injected export failure')
+  return kpOriginalOpen.call(this, id, access)
+}
+await kpA.sync('kp-a-failing')
+pKpA.open = kpOriginalOpen
+assert.equal(kpA.lastReport.outbound.failures > 0, true)
+assert.equal(kpA.state.knownPeers.includes(kpB.state.deviceId), false)
+assert.equal((await kpA.outboxStats()).files, 0)
+// B wakes up; A must treat it as new and forceFull the whole history again.
+await kpB.sync('kp-b-returns')
+await kpA.sync('kp-a-sees-returned')
+assert.ok((await kpA.outboxStats()).files > 0)
+await kpB.sync('kp-b-catchup')
+assert.equal(pKpB.sessions.get('kp-1').events.length, 2)
+assert.equal(pKpB.sessions.has('kp-fail'), true)
+console.log('knownPeers dropped despite export failure ok')
 
 console.log('logs', logs.slice(-6))
 console.log('OK')
