@@ -952,6 +952,10 @@ assert.equal(deniedReopen.ok, false)
 assert.match(deniedReopen.text, /只有创建者 A/)
 const deniedInclude = await llb.setWorkspaceExcluded(keyL, false)
 assert.equal(deniedInclude.ok, false)
+// A closed state cannot be taken over: the old creator would be purged as a
+// participant without ever having sealed, losing its post-close local work.
+const deniedBecomeClosed = await llb.becomeCreator(keyL)
+assert.equal(deniedBecomeClosed.ok, false)
 
 // B removes its local workspace and the session under it, plus its outbox copy.
 const bSessionDir = path.dirname(pLB.locationFor('life-1').path)
@@ -1668,7 +1672,7 @@ assert.equal(pLpB.sessions.has('lp-1'), true)
 assert.equal(lpB.state.workspaces[keyLP].detached, true)
 assert.equal(lpB.state.workspaces[keyLP].detachPending, true)
 assert.equal(lpB.state.workspaces[keyLP].sealedGeneration, lpGen)
-assert.equal(lpB.isSessionClosingHold('lp-1'), true)
+assert.equal(await lpB.isSessionClosingHold('lp-1'), true)
 // A late local write is still noticed (no snapshot was discarded).
 pLpB.appendEvents('lp-1', [{ type: 'user/message', text: 'late while live' }])
 await lpB.sync('lp-b-late-live')
@@ -1681,7 +1685,9 @@ await lpA.sync('lp-a-sees-late-live')
 lpLife = JSON.parse(await fsp.readFile(
   path.join(sharedLP, 'meta', 'lifecycle', `${safeSegment(keyLP)}.json`), 'utf8',
 ))
-assert.ok(lpLife.state === 'closing' || lpLife.state === 'committing')
+// The deferred-purge device is still published as a participant, so the
+// creator's revert stops at closing and waits for its new-generation seal.
+assert.equal(lpLife.state, 'closing')
 assert.equal(lpLife.generation, lpGen + 1)
 assert.equal(pLpA.sessions.get('lp-1').events.length, 2)
 // B reattaches the workspace (it had been detached by the deferred purge),
@@ -1694,9 +1700,15 @@ await lpA.sync('lp-a-commit-2')
 lpLife = JSON.parse(await fsp.readFile(
   path.join(sharedLP, 'meta', 'lifecycle', `${safeSegment(keyLP)}.json`), 'utf8',
 ))
+assert.equal(lpLife.state, 'committing')
+await lpB.sync('lp-b-ack-2')
+await lpA.sync('lp-a-close-2')
+lpLife = JSON.parse(await fsp.readFile(
+  path.join(sharedLP, 'meta', 'lifecycle', `${safeSegment(keyLP)}.json`), 'utf8',
+))
 assert.equal(lpLife.state, 'closed')
 // B is still live: the purge is deferred again, with its snapshot intact.
-await lpB.sync('lp-b-ack-2')
+await lpB.sync('lp-b-closed-live-2')
 assert.equal(lpB.state.workspaces[keyLP].detachPending, true)
 assert.equal(pLpB.sessions.has('lp-1'), true)
 lpLive = false
@@ -1704,6 +1716,239 @@ await lpB.sync('lp-b-final-purge')
 assert.equal(pLpB.sessions.has('lp-1'), false)
 assert.equal(lpB.state.workspaces[keyLP].detached, true)
 console.log('deferred live purge late guard ok')
+
+
+// ── Overlapping committing pass: old ack cannot be overwritten ─────────────
+const sharedP0 = path.join(root, 'shared-p0')
+const p0DirA = path.join(root, 'p0-a')
+const p0DirB = path.join(root, 'p0-b')
+for (const dir of [p0DirA, p0DirB]) await fsp.mkdir(dir, { recursive: true })
+const pP0A = new FakePersistence()
+const rP0A = new FakeRegistry()
+const pP0B = new FakePersistence()
+const rP0B = new FakeRegistry()
+await rP0A.create(p0DirA, 'Overlap P0')
+await rP0B.create(p0DirB, 'Overlap P0')
+const p0A = new SyncEngine({
+  ctx: makeCtx(pP0A, rP0A),
+  config: { stateDir: path.join(root, 'state-p0-a'), syncDir: sharedP0, deviceName: 'A' },
+  log,
+})
+const p0B = new SyncEngine({
+  ctx: makeCtx(pP0B, rP0B),
+  config: { stateDir: path.join(root, 'state-p0-b'), syncDir: sharedP0, deviceName: 'B' },
+  log,
+})
+await p0A.init()
+await p0B.init()
+const keyP0 = Object.keys(p0A.state.workspaces)[0]
+pP0A.addSession('p0-1', p0DirA, [{ type: 'user/message', text: 'one' }])
+await p0A.sync('p0-a1')
+await p0B.sync('p0-b1')
+await p0A.closeWorkspace(keyP0)
+await p0B.sync('p0-b-seal')
+await p0A.sync('p0-a-commit')
+await p0B.sync('p0-b-ack')
+// B writes before it next syncs and will export while its cached lifecycle is
+// still `committing`. Mid-pass A finalizes using B's earlier seal/ack (seq 1).
+pP0B.appendEvents('p0-1', [{ type: 'user/message', text: 'stranded late' }])
+const p0OrigExport = p0B.exportSessions.bind(p0B)
+let p0Injected = false
+p0B.exportSessions = async function (...args) {
+  if (!p0Injected) {
+    p0Injected = true
+    await p0A.sync('p0-a-finalize-during-b')
+  }
+  return p0OrigExport(...args)
+}
+await p0B.sync('p0-b-stale-commit-pass')
+p0B.exportSessions = p0OrigExport
+let p0Life = JSON.parse(await fsp.readFile(
+  path.join(sharedP0, 'meta', 'lifecycle', `${safeSegment(keyP0)}.json`), 'utf8',
+))
+assert.equal(p0Life.state, 'closed')
+assert.equal(pP0A.sessions.get('p0-1').events.length, 1)
+assert.equal(pP0B.sessions.get('p0-1').events.length, 2)
+assert.equal(p0B.state.workspaces[keyP0].lateGeneration, p0Life.generation)
+assert.equal(p0B.state.workspaces[keyP0].sealedSessions['p0-1'], 1)
+// The late path must survive the next sync and the creator must see the late
+// report, revert, import the stranded event, and close again.
+await p0B.sync('p0-b-hold-late')
+assert.equal(pP0B.sessions.has('p0-1'), true)
+await p0A.sync('p0-a-sees-stale-late')
+p0Life = JSON.parse(await fsp.readFile(
+  path.join(sharedP0, 'meta', 'lifecycle', `${safeSegment(keyP0)}.json`), 'utf8',
+))
+assert.equal(p0Life.state, 'closing')
+assert.equal(pP0A.sessions.get('p0-1').events.length, 2)
+assert.equal(pP0A.sessions.get('p0-1').events[1].text, 'stranded late')
+await p0B.sync('p0-b-reseal')
+await p0A.sync('p0-a-commit-2')
+await p0B.sync('p0-b-ack-2')
+await p0A.sync('p0-a-close-2')
+p0Life = JSON.parse(await fsp.readFile(
+  path.join(sharedP0, 'meta', 'lifecycle', `${safeSegment(keyP0)}.json`), 'utf8',
+))
+assert.equal(p0Life.state, 'closed')
+await p0B.sync('p0-b-purge')
+assert.equal(pP0B.sessions.has('p0-1'), false)
+console.log('overlapping committing pass late guard ok')
+
+// ── becomeCreator after local exclusion re-requests full history ──────────
+const sharedBC = path.join(root, 'shared-become-excluded')
+const bcDirA = path.join(root, 'bc-a')
+const bcDirB = path.join(root, 'bc-b')
+for (const dir of [bcDirA, bcDirB]) await fsp.mkdir(dir, { recursive: true })
+const pBcA = new FakePersistence()
+const rBcA = new FakeRegistry()
+const pBcB = new FakePersistence()
+const rBcB = new FakeRegistry()
+await rBcA.create(bcDirA, 'Become Excluded')
+await rBcB.create(bcDirB, 'Become Excluded')
+const bcA = new SyncEngine({
+  ctx: makeCtx(pBcA, rBcA),
+  config: { stateDir: path.join(root, 'state-bc-a'), syncDir: sharedBC, deviceName: 'A' },
+  log,
+})
+const bcB = new SyncEngine({
+  ctx: makeCtx(pBcB, rBcB),
+  config: { stateDir: path.join(root, 'state-bc-b'), syncDir: sharedBC, deviceName: 'B' },
+  log,
+})
+await bcA.init()
+await bcB.init()
+const keyBC = Object.keys(bcA.state.workspaces)[0]
+pBcA.addSession('bc-1', bcDirA, [{ type: 'user/message', text: 'one' }])
+await bcA.sync('bc-a1')
+await bcB.sync('bc-b1')
+assert.equal((await bcB.setWorkspaceExcluded(keyBC, true)).ok, true)
+pBcA.appendEvents('bc-1', [{ type: 'user/message', text: 'while B excluded' }])
+await bcA.sync('bc-a2')
+assert.equal(pBcB.sessions.get('bc-1').events.length, 1)
+const bcTakeover = await bcB.becomeCreator(keyBC)
+assert.equal(bcTakeover.ok, true)
+await bcA.sync('bc-a3')
+await bcB.sync('bc-b3')
+assert.equal(pBcA.sessions.get('bc-1').events.length, 2)
+assert.equal(pBcB.sessions.get('bc-1').events.length, 2)
+console.log('becomeCreator after exclusion full resend ok')
+
+
+// ── A dormant participant returning with unsealed local events is not purged ─
+const sharedDM = path.join(root, 'shared-dormant-unsent')
+const dmDirA = path.join(root, 'dm-a')
+const dmDirB = path.join(root, 'dm-b')
+for (const dir of [dmDirA, dmDirB]) await fsp.mkdir(dir, { recursive: true })
+const pDmA = new FakePersistence()
+const rDmA = new FakeRegistry()
+const pDmB = new FakePersistence()
+const rDmB = new FakeRegistry()
+await rDmA.create(dmDirA, 'Dormant Unsent')
+await rDmB.create(dmDirB, 'Dormant Unsent')
+const dmA = new SyncEngine({
+  ctx: makeCtx(pDmA, rDmA),
+  config: { stateDir: path.join(root, 'state-dm-a'), syncDir: sharedDM, deviceName: 'A' },
+  log,
+})
+const dmB = new SyncEngine({
+  ctx: makeCtx(pDmB, rDmB),
+  config: { stateDir: path.join(root, 'state-dm-b'), syncDir: sharedDM, deviceName: 'B' },
+  log,
+})
+await dmA.init()
+await dmB.init()
+const keyDM = Object.keys(dmA.state.workspaces)[0]
+pDmA.addSession('dm-1', dmDirA, [{ type: 'user/message', text: 'one' }])
+await dmA.sync('dm-a1')
+await dmB.sync('dm-b1')
+// B writes locally without exporting, then its lease expires.
+pDmB.appendEvents('dm-1', [{ type: 'user/message', text: 'unexported while dormant' }])
+const dmBDeviceFile = path.join(sharedDM, 'meta', 'devices', `${safeSegment(dmB.state.deviceId)}.json`)
+const dmBDevice = JSON.parse(await fsp.readFile(dmBDeviceFile, 'utf8'))
+dmBDevice.lastSeenAt = '2001-01-01T00:00:00.000Z'
+await fsp.writeFile(dmBDeviceFile, JSON.stringify(dmBDevice))
+// A's close does not wait for the dormant B and immediately becomes closed.
+await dmA.closeWorkspace(keyDM)
+let dmLife = JSON.parse(await fsp.readFile(
+  path.join(sharedDM, 'meta', 'lifecycle', `${safeSegment(keyDM)}.json`), 'utf8',
+))
+assert.equal(dmLife.state, 'closed')
+assert.equal(dmB.state.workspaces[keyDM].sealedGeneration, undefined)
+// B returns with data that was never sealed. It must report late instead of
+// blindly purging (previous behavior lost these 1 event).
+await dmB.sync('dm-b-returns')
+assert.equal(pDmB.sessions.get('dm-1').events.length, 2)
+assert.equal(dmB.state.workspaces[keyDM].lateGeneration, dmLife.generation)
+await dmA.sync('dm-a-sees-dormant-late')
+dmLife = JSON.parse(await fsp.readFile(
+  path.join(sharedDM, 'meta', 'lifecycle', `${safeSegment(keyDM)}.json`), 'utf8',
+))
+assert.equal(dmLife.state, 'closing')
+assert.equal(pDmA.sessions.get('dm-1').events.length, 2)
+assert.equal(pDmA.sessions.get('dm-1').events[1].text, 'unexported while dormant')
+await dmB.sync('dm-b-reseal')
+await dmA.sync('dm-a-commit')
+await dmB.sync('dm-b-ack')
+await dmA.sync('dm-a-close')
+dmLife = JSON.parse(await fsp.readFile(
+  path.join(sharedDM, 'meta', 'lifecycle', `${safeSegment(keyDM)}.json`), 'utf8',
+))
+assert.equal(dmLife.state, 'closed')
+await dmB.sync('dm-b-purge')
+assert.equal(pDmB.sessions.has('dm-1'), false)
+console.log('dormant participant missing-seal late guard ok')
+
+
+// ── Excluding while closing must not leave a hidden but excluded row ───────
+const sharedHX = path.join(root, 'shared-hidden-excluded')
+const hxDirA = path.join(root, 'hx-a')
+const hxDirB = path.join(root, 'hx-b')
+for (const dir of [hxDirA, hxDirB]) await fsp.mkdir(dir, { recursive: true })
+const pHxA = new FakePersistence()
+const rHxA = new FakeRegistry()
+const pHxB = new FakePersistence()
+const rHxB = new FakeRegistry()
+await rHxA.create(hxDirA, 'Hidden Excluded')
+await rHxB.create(hxDirB, 'Hidden Excluded')
+const hxA = new SyncEngine({
+  ctx: makeCtx(pHxA, rHxA),
+  config: { stateDir: path.join(root, 'state-hx-a'), syncDir: sharedHX, deviceName: 'A' },
+  log,
+})
+const hxB = new SyncEngine({
+  ctx: makeCtx(pHxB, rHxB),
+  config: { stateDir: path.join(root, 'state-hx-b'), syncDir: sharedHX, deviceName: 'B' },
+  log,
+})
+await hxA.init()
+await hxB.init()
+const keyHX = Object.keys(hxA.state.workspaces)[0]
+pHxA.addSession('hx-1', hxDirA, [{ type: 'user/message', text: 'one' }])
+await hxA.sync('hx-a1')
+await hxB.sync('hx-b1')
+await hxA.closeWorkspace(keyHX)
+await hxB.sync('hx-b-closing')
+let hxState = (await hxB.workspaceSyncStates()).find(item => item.key === keyHX)
+assert.equal(hxState?.hidden, true)
+const hxExclude = await hxB.setWorkspaceExcluded(keyHX, true)
+assert.equal(hxExclude.ok, true)
+hxState = (await hxB.workspaceSyncStates()).find(item => item.key === keyHX)
+assert.equal(hxState?.excluded, true)
+assert.equal(hxState?.hidden, false)
+assert.deepEqual(hxState?.hiddenSessionIds, [])
+// The closing hold now resolves from persistence too when no export cursor
+// exists yet (an unexported session must not bypass the pre-step gate).
+const hxExportEntry = hxB.state.export['hx-1']
+delete hxB.state.export['hx-1']
+assert.equal(await hxB.isSessionClosingHold('hx-1'), true)
+hxB.state.export['hx-1'] = hxExportEntry
+// detachPending fallback must never outrank a live workspace with the same path.
+hxB.state.workspaces['zz-old-pending'] = {
+  ...hxB.state.workspaces[keyHX], detached: true, detachPending: true,
+}
+assert.equal(await hxB.keyForCwd(hxB.state.workspaces[keyHX].path), keyHX)
+delete hxB.state.workspaces['zz-old-pending']
+console.log('closing excluded stays visible ok')
 
 console.log('logs', logs.slice(-6))
 console.log('OK')

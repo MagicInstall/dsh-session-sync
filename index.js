@@ -443,12 +443,12 @@ export function apply(ctx, config) {
   // `agent/pre-step` is a waterfall: a listener must return its decision or the
   // result of `next()`. Returning undefined ends the chain with no decision and
   // makes the agent loop read `.kind` from undefined, failing every turn.
-  ctx.effect(() => ctx.on('agent/pre-step', (payload, next) => {
+  ctx.effect(() => ctx.on('agent/pre-step', async (payload, next) => {
     if (engine.config.enabled === false) return next()
     const sessionId = payload?.agent?.session?.id ?? payload?.agent?.id
-    if (engine.isSessionClosingHold(sessionId)) {
+    if (await engine.isSessionClosingHold(sessionId)) {
       log('warn', `blocked a step on ${sessionId}: its workspace is closing sync`)
-      return Promise.resolve({ kind: 'reject' })
+      return { kind: 'reject' }
     }
     if (!engine.isPartial(sessionId)) return next()
     log('warn', `blocked a step on ${sessionId}: its remaining events have not synced yet`)
