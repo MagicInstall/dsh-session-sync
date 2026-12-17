@@ -93,6 +93,9 @@ apply(ctx, {
   incrementsDir: path.join(root, 'out'),
   stateDir: path.join(root, 'state'),
   autoSyncMs: 0,
+  autoUpdate: false,
+  // Deliberately unreachable so the update route is exercised without a network.
+  updateUrl: 'http://127.0.0.1:1/releases/latest',
 })
 await new Promise(resolve => setTimeout(resolve, 80))
 
@@ -170,6 +173,8 @@ const firstBody = await first.json()
 assert.ok(Array.isArray(firstBody.partials))
 assert.equal(firstBody.enabled, true)
 assert.equal(firstBody.lastError, null)
+assert.equal(typeof firstBody.update?.currentVersion, 'string')
+assert.equal(firstBody.update.autoUpdate, false)
 assert.ok(firstBody.lastSyncAt === null || typeof firstBody.lastSyncAt === 'string')
 const initial = firstBody.workspaces.find(item => item.workspaceId === 'ws-local-1')
 assert.ok(initial !== undefined)
@@ -281,6 +286,16 @@ assert.equal(syncResult.status, 200)
 assert.equal(syncResult.json.ok, true)
 assert.equal(syncResult.json.skipped, null)
 assert.ok(syncResult.json.status !== undefined)
+
+// The update action reports an unreachable update source as an ordinary
+// failed operation and records it in the update section of the status.
+const updateResult = await postOps({ body: { action: 'update' } })
+assert.equal(updateResult.status, 200)
+assert.equal(updateResult.json.ok, false)
+assert.equal(updateResult.json.outcome, 'error')
+assert.equal(typeof updateResult.json.update.lastError, 'string')
+const afterUpdate = await getPartials()
+assert.equal((await afterUpdate.json()).update.lastError, updateResult.json.update.lastError)
 
 assert.equal((await postOps({ token: 'wrong-token', body: { action: 'status' } })).status, 403)
 assert.equal((await postOps({ method: 'GET' })).status, 405)

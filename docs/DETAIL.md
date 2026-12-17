@@ -117,11 +117,12 @@
 
 菜单本身和状态对话框都注册在 `shell.overlay`，用固定定位渲染，避免详情页滚动容器或 `overflow` 裁掉下拉内容。按钮点击时把 `getBoundingClientRect()` 存进内存 store，菜单据此选择向下或向上展开；滚动、窗口尺寸变化、Escape 和点击遮罩都会关闭。
 
-四个动作都走 Host 的 `POST /plugins/session-sync/ops`，请求体是 `{ action: 'status' | 'sync' | 'verify' }`：
+操作菜单的动作都走 Host 的 `POST /plugins/session-sync/ops`，请求体是 `{ action: 'status' | 'sync' | 'verify' | 'update' }`：
 
 - `status` 调 `engine.status()`，返回设备、目录、上次同步、待发送/待导入统计、未同步会话、冲突、待映射工作区、对端和最近错误；
 - `sync` 调 `engine.sync('ui')`，返回 report 和同步后的 status；
 - `verify` 调 `engine.verify()`，返回 `reports` 数组（`peer / same / different / missing / samples`，其中 `samples` 是 `{ kind: 'missing' | 'different', sessionId, local?, peer? }`，供 UI 按语言渲染）和同步后的 status。
+- `update` 调 `updater.check({ install: true })`，返回 `outcome`（`updated | installed | up-to-date | available | error`）、`fromVersion`、`toVersion`、`error`，以及最新的 `update` 状态；发现新版本时会在请求里完成下载、校验和安装（`updated` 表示已经热重载，`installed` 表示等待重启）。
 
 这条路由和 `/plugins/session-sync/partials`、`/workspaces` 一样用进程内 token 校验，只接受 POST，请求体上限 64 KiB。UI 不复制引擎逻辑，和 `/sync` 命令、`session_sync` 工具调用的是同一套方法；「复制共享目录路径」先取一次 status，再用 `navigator.clipboard.writeText` 写入剪贴板。
 
@@ -188,7 +189,37 @@
 | `flushDebounceMs` | `15000` | 会话 flush 后的防抖 |
 | `deviceLeaseMs` | `604800000`（7 天） | 设备多久没同步算休眠（不等待其 ACK/封印，回来全量补齐）；`0` = 永不过期；创建者永远不因租约被跳过 |
 | `gc` | `true` | 是否回收已确认的增量 |
+| `autoUpdate` | `true` | 是否定时检查并安装插件新版本 |
+| `updateCheckMs` | `21600000`（6 小时） | 自动检查间隔；`0` 关闭后台检查（仍可手动检查） |
+| `updateUrl` | GitHub Releases 的 `releases/latest` | 更新源，返回 GitHub Release JSON；可指向镜像 |
 | `enabled` | `true` | 关闭插件行为但保留入口 |
+
+## 自动更新
+
+`lib/updater.js` 的 `UpdateManager` 负责插件自身文件的更新，不参与会话同步。`index.js` 在 `apply()` 中创建它（`packageDir` 是 `import.meta.url` 所在目录，状态目录用 `engine.stateDir`），挂到 `engine.updater`，在 `ctx.effect` 里 `dispose()`，并在初始化末尾 `updater.start()`。自动更新从 0.16.0 开始存在；更早版本需手动安装一次 0.16.0。
+
+### 触发与状态
+
+- `start()` 后 `rearm()` 按 `lastCheckedAt + updateCheckMs` 设下一次定时器；从未检查过时延迟 `min(updateCheckMs, 20 秒)`。定时器 `unref()`，`dispose()` 清掉；每轮 `check()` 结束都会 `rearm()`，手动检查也会顺延下一次自动检查。`autoUpdate === false` 或 `updateCheckMs <= 0` 不建定时器，但手动入口仍可用。
+- 手动入口：`/sync update`（默认安装）、`/sync update check`（只检查）、`session_sync` 工具的 `action: 'update'`、`POST /plugins/session-sync/ops { action: 'update' }`、插件操作菜单的「检查更新」，以及同步状态对话框底部的「检查更新」按钮。「更新到 vX」/「已安装 vX，重启生效」等标签来自 `/partials` 的 `update` 状态。
+- `check()` 用 `this.running` 共享同一趟检查：自动、命令、工具、路由同时触发不会并行下载或交换目录两次。
+- 状态文件是 `<stateDir>/update.json`（默认 `~/.dsh/session-sync/update.json`，v1），字段包括 `lastCheckedAt`、`lastError`、`latestVersion/latestTag`、`releaseName/releaseUrl/publishedAt/notes`、`installedVersion/installedAt/updatedFrom`、`installedFiles`（上一版发布包清单，用于清掉新版本不再包含的发布文件）、`restartRequired`、`reloadError`、`lastReloadAt`。构造时加载：如果 `installedVersion === currentVersion`，说明当前运行的已经是新代码，清掉 `restartRequired`。状态只在 Host 侧，不进 `syncDir`。
+- `/partials` 每次轮询都带 `update`；`engine.status()` 也包含它。所以 `/sync status` 会显示插件版本、最近更新状态、上次检查/失败原因；`update.lastError` 与同步的 `lastError` 分开，更新检查失败不会把同步状态标成失败。
+
+### 检查、校验与安装
+
+1. **检查**：`GET updateUrl`（30 秒超时，上限 1 MiB，带 `accept: application/vnd.github+json` 和 `user-agent: dsh-session-sync/<版本>`）。要求 HTTP 200、有效 JSON、`draft !== true`、`prerelease !== true`，`tag_name` 或 `name` 解析为 semver（允许前导 `v`）；`compareVersions()` 按 semver 比较，只有严格更新才安装。检查结果（含 `release.url`、notes 前 4000 字符）先持久化。
+2. **下载**：优先找名为 `dsh-session-sync-<version>.zip` 的 asset，否则接受唯一的 zip asset；下载 URL 必须是 http(s)。`asset.size` 与下载字节数不一致会拒绝；`asset.digest` 是 `sha256:<hex>` 时校验 SHA-256。单次下载上限 32 MiB，解压总大小上限 48 MiB，条目上限 500 个。
+3. **ZIP**：`readZipEntries()` 自己解析 EOCD 和中央目录（不支持 ZIP64、分卷、加密），逐条目检查本地文件头名称一致、大小、CRC32、压缩方式，`inflateRawSync` 时带上 `maxOutputLength`。`validateArchivePath()` 拒绝绝对路径、`..`/`.`/空段、反斜杠、隐藏段、`test/` 和 `node_modules/`；Unix 外部属性是 symlink 或其他非普通文件也拒绝；重复名称拒绝。`validateUpdatePackage()` 要求 `package.json` 的 name/version 与当前包、发布版本一致，`type: module`、有 `dsh.bundle.patch`、index.js 和 client.js 存在。
+4. **安装**：`installEntries()` 把整个 `packageDir` 用 `fs.cp`（含 `verbatimSymlinks`/时间戳）复制到同级 `.<name>.update-<version>-<rand>`；按上一版 `installedFiles` 从暂存目录删掉新版不再带的旧发布文件；覆盖写入新条目（若目标是符号链接或目录先删）；核对暂存 `package.json`；再 `rename(packageDir, backup)` → `rename(staging, packageDir)`。中途抛错会把新目录挪回暂存、把 backup 挪回原位后继续抛错；成功才删 backup。因为整目录复制，`.git`、`test/` 等不属于发布包的文件会保留，本地开发目录也能自更新。安装完成后写 `installedVersion`、`installedAt`、`updatedFrom`、`installedFiles`、`restartRequired: true`。
+5. **热重载**：`reload()` 取 `hmr` 服务并调用 `hmr.runExclusive(() => hmr.reconcileProfile())`（这是 DSH 的「文件已变，重新导入变了模块的本地链接包」路径）。结果有 `restartReason`、`pending` 非空，或 `warnings` 提到 session-sync/包名/packageDir 视为需要重启，写 `reloadError`，保持 `restartRequired: true`；调用抛错也保持，记录错误。成功则写 `restartRequired: false`、`lastReloadAt`。没有 `hmr` 服务时返回 `hmr-unavailable`，安装已成功但需要重启。`restartRequired && installedVersion === latestVersion` 时再次检查直接返回 `installed / alreadyInstalled`，不重复下载或覆盖。
+6. **失败**：任何检查/下载/校验错误都由 `check()` 捕获，记入 `lastError` 与 `lastCheckedAt`，成功安装前不会触碰现有文件。旧安装目录只可能在目录交换窗口里被挪走；同次失败会恢复（见上）。如果进程在两次 rename 之间被杀，可能留下 `.<name>.backup-*`/`.<name>.update-*` 同级目录需要手动恢复；这是当前实现的已知边界。
+
+### 客户端
+
+- `store.state.update` 来自每 5 秒一次的 `/partials`。`updateSummaryText()` 渲染 `restartRequired`、`updateAvailable`、`autoUpdate: false`、最近错误和上次检查时间；`updateActionText()` 决定菜单项文案（「检查更新」/「更新到 vX」/「更新已安装，重启 DSH 后生效」）。
+- `runPluginAction('update')` POST 后按 `outcome` 给通知：`updated` 已更新并重载、`installed` 已安装需重启、`up-to-date` 最新、`available` 有可用更新；成功后会再取一次 status 刷新已打开的状态对话框，并触发 `/partials` 刷新。失败时沿用 `pluginError` 和通知通道（`updateFailed`）。
+- 状态对话框多出「插件版本」「自动更新」两行，以及底部「检查更新」按钮；通知和菜单文案中英文都有。
 
 ## 验证记录
 
@@ -215,3 +246,4 @@
 - 浏览器实测（headless Chrome，令牌通过 CDP 注入）：无 meta 的页面能重新发现地址并轮询成功；伪造过期 token 时先 403、重新发现后再 200；云朵菜单的排除/恢复会发 POST、更新徽标并显示通知。
 - 桌面应用仍需重启一次才能拿到新的启动注入载荷；桌面窗口内的实际视觉未自动化验证。
 - 尚未在第二台真实 Mac 上验证：首次配对、iCloud 跨机同步延迟、真实工作区重指向。
+- 自动更新：`test/updater.mjs` 离线覆盖 semver 比较、zip 路径穿越/隐藏目录/test 目录/符号链接/重复条目/损坏 zip 拒绝、包名和版本校验、正常安装并保留 `.git`/`test/`、连续升级时删除上一版多余文件、SHA-256 不符和 HTTP 403 时保持原安装并记录错误、无 HMR 时 `installed + alreadyInstalled` 不重复下载、重启后清除 `restartRequired`、HMR 抛错/警告时的状态，以及自动定时器触发和 dispose 停止。`test/routes.mjs` 覆盖 `/partials` 带 `update`、`POST /ops {action:'update'}` 对不可达更新源返回失败并写入 `update.lastError`。真实 GitHub 发布源的端到端升级和真实 HMR 重载结果仍需发布 0.16.0 后在运行中的 DSH 上确认。

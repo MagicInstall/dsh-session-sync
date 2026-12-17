@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Session sync",
-    "description": "Syncs session history and workspace paths between machines through a shared folder without moving project files; each workspace records its creator, only the creator can close the shared sync set (closing first drains peers pending increments, then peers remove their local copies), workspaces can be excluded on one machine, the sidebar shows the state and keeps a sync entry below New Session, outside the scrolling area, and the bundle page offers the same actions menu. A device idle beyond its lease goes dormant and stops blocking reclaim (the creator is exempt and can only be replaced by an explicit \"become creator\" action).",
+    "description": "Syncs session history and workspace paths between machines through a shared folder without moving project files; each workspace records its creator, only the creator can close the shared sync set (closing first drains peers pending increments, then peers remove their local copies), workspaces can be excluded on one machine, the sidebar shows the state and keeps a sync entry below New Session, outside the scrolling area, and the bundle page offers the same actions menu. A device idle beyond its lease goes dormant and stops blocking reclaim (the creator is exempt and can only be replaced by an explicit \"become creator\" action). It also updates itself from GitHub Releases (SHA-256 verified; applied in place through hot reload when available).",
     "detail": "docs/DETAIL.md"
   }
 }

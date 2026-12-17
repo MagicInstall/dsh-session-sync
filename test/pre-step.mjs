@@ -68,6 +68,7 @@ async function dispatch(listener, payload) {
     incrementsDir: path.join(root, 'out-a'),
     stateDir: path.join(root, 'state-a'),
     autoSyncMs: 0,
+    autoUpdate: false,
   })
   await new Promise(resolve => setTimeout(resolve, 20))
   const listener = fake.listeners.get('agent/pre-step')
@@ -92,6 +93,7 @@ async function dispatch(listener, payload) {
       incrementsDir: path.join(root, 'out-b'),
       stateDir: path.join(root, 'state-b'),
       autoSyncMs: 0,
+      autoUpdate: false,
     })
     await new Promise(resolve => setTimeout(resolve, 20))
     const listener = fake.listeners.get('agent/pre-step')
@@ -116,6 +118,7 @@ async function dispatch(listener, payload) {
     incrementsDir: path.join(root, 'out-c'),
     stateDir: path.join(root, 'state-c'),
     autoSyncMs: 0,
+    autoUpdate: false,
   })
   const listener = fake.listeners.get('agent/pre-step')
   const { decision, nextCalls } = await dispatch(listener, {

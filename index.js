@@ -5,7 +5,14 @@
  * path mappings; this machine's project files never leave their local paths.
  */
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { SyncEngine } from './lib/engine.js'
+import { UpdateManager } from './lib/updater.js'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const PACKAGE_META = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
 
 export const inject = ['sessionPersistence']
 
@@ -62,6 +69,18 @@ export function apply(ctx, config) {
   const engine = new SyncEngine({ ctx, config, log })
   ctx.effect(() => () => engine.dispose())
 
+  const updater = new UpdateManager({
+    packageDir: HERE,
+    stateDir: engine.stateDir,
+    currentVersion: PACKAGE_META.version,
+    packageName: PACKAGE_META.name,
+    config: engine.config,
+    log: (level, ...args) => log(level, '[update]', ...args),
+    service: name => engine.service(name),
+  })
+  engine.updater = updater
+  ctx.effect(() => () => updater.dispose())
+
   const autoSyncMs = Number.isFinite(engine.config.autoSyncMs) && engine.config.autoSyncMs > 0
     ? engine.config.autoSyncMs
     : 180_000
@@ -84,9 +103,9 @@ export function apply(ctx, config) {
     try {
       ctx.effect(() => commands.register({
         name: 'sync',
-        description: '跨终端同步：查看状态、立即同步、映射或重指向工作区、排除/关闭工作区同步、忘记设备',
+        description: '跨终端同步：查看状态、立即同步、映射或重指向工作区、排除/关闭工作区同步、检查更新、忘记设备',
         input: {
-          hint: '[status|now|map <key> <path>|relink <key> <path>|exclude <工作区>|include <工作区>|close <工作区>|reopen <工作区>|forget <device>]',
+          hint: '[status|now|update [check]|map <key> <path>|relink <key> <path>|exclude <工作区>|include <工作区>|close <工作区>|reopen <工作区>|forget <device>]',
         },
         handler: invocation => engine.executeCommand(invocation.rawInput),
       }))
@@ -106,8 +125,8 @@ export function apply(ctx, config) {
           properties: {
             action: {
               type: 'string',
-              enum: ['status', 'sync', 'verify', 'map', 'relink', 'exclude', 'include', 'close', 'reopen', 'become_creator', 'forget'],
-              description: 'status: report; sync: run now; verify: compare event counts with peers; map: bind a workspace key to a local directory; relink: move a workspace mapping and re-point existing sessions; exclude/include: stop or resume syncing one workspace on this machine only (the exclusion is published so peers stop waiting for its ACK); close: creator-only, start a graceful close that drains peer pending increments before they delete their local copies (pass force:true to skip the drain); reopen: creator-only, re-open the set after a full upload; forget: drop a stale peer.',
+              enum: ['status', 'sync', 'verify', 'update', 'map', 'relink', 'exclude', 'include', 'close', 'reopen', 'become_creator', 'forget'],
+              description: 'status: report; sync: run now; verify: compare event counts with peers; update: check GitHub Releases and install a newer version of this plugin now (it reloads in place when HMR is available, otherwise restart DSH); map: bind a workspace key to a local directory; relink: move a workspace mapping and re-point existing sessions; exclude/include: stop or resume syncing one workspace on this machine only (the exclusion is published so peers stop waiting for its ACK); close: creator-only, start a graceful close that drains peer pending increments before they delete their local copies (pass force:true to skip the drain); reopen: creator-only, re-open the set after a full upload; forget: drop a stale peer.',
             },
             key: { type: 'string', description: 'Workspace key for map/relink.' },
             path: { type: 'string', description: 'Local directory for map/relink.' },
@@ -128,6 +147,10 @@ export function apply(ctx, config) {
           if (action === 'verify') {
             const result = await engine.verify()
             return result
+          }
+          if (action === 'update') {
+            if (engine.updater === undefined) return { ok: false, text: '自动更新不可用' }
+            return await engine.updater.check({ install: true, reason: 'tool' })
           }
           if (action === 'sync') {
             const report = await engine.sync('tool')
@@ -252,6 +275,7 @@ export function apply(ctx, config) {
             // establishes the state file for the second.
             const partials = await engine.computePartialSessions()
             const workspaces = await engine.workspaceSyncStates()
+            const update = await updater.status()
             // The sidebar footer entry needs a health summary from the same
             // poll: whether sync is on, the last error, and the last pass.
             return json({
@@ -264,6 +288,7 @@ export function apply(ctx, config) {
                 : null,
               partials,
               workspaces,
+              update,
             })
           } catch (error) {
             return json({ error: error?.message ?? String(error) }, 500)
@@ -365,6 +390,19 @@ export function apply(ctx, config) {
               })
               return
             }
+            if (action === 'update') {
+              const result = await updater.check({ install: true, reason: 'ui' })
+              reply(res, 200, {
+                ok: result.ok !== false,
+                outcome: result.outcome,
+                fromVersion: result.fromVersion ?? null,
+                toVersion: result.toVersion ?? null,
+                error: result.error ?? null,
+                text: result.error ?? null,
+                update: result.status ?? await updater.status(),
+              })
+              return
+            }
             reply(res, 400, { ok: false, text: `未知操作：${String(action)}` })
           } catch (error) {
             reply(res, 500, { ok: false, text: error?.message ?? String(error) })
@@ -406,5 +444,8 @@ export function apply(ctx, config) {
   }).catch((error) => {
     engine.lastError = error?.message ?? String(error)
     log('warn', `startup failed: ${engine.lastError}`)
+  })
+  void updater.start().catch((error) => {
+    log('warn', `could not start the update scheduler: ${error?.message ?? String(error)}`)
   })
 }

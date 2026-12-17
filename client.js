@@ -51,6 +51,28 @@ window.__ModuleLoader__.load({
       pluginCopied: '已复制共享目录路径',
       pluginCopyFailed: '无法复制路径：{error}',
       pluginActionFailed: '操作失败：{error}',
+      updateActionCheck: '检查更新',
+      updateActionAvailable: '更新到 v{version}',
+      updateActionRestart: '更新已安装，重启 DSH 后生效',
+      updateBusy: '正在检查更新…',
+      updateUpToDate: '已是最新版本 v{version}',
+      updateInstalledReloaded: '已更新到 v{version} 并重新加载',
+      updateInstalledRestart: '已安装 v{version}，重启 DSH 后生效',
+      updateAvailableToast: '发现新版本 v{version}，点击“操作 → 检查更新”安装',
+      updateFailed: '检查更新失败：{error}',
+      updateStatusVersion: '插件版本',
+      updateStatusAuto: '自动更新',
+      updateStatusChecking: '正在检查…',
+      updateStatusInstalling: '正在下载并安装…',
+      updateStatusReloading: '正在重新加载…',
+      updateStatusLatest: '已是最新版本（v{version}）',
+      updateStatusAvailable: '有可用更新 v{latest}（当前 v{current}）',
+      updateStatusRestart: '已安装 v{version}，重启 DSH 后生效',
+      updateStatusDisabled: '已关闭（仍可手动检查）',
+      updateStatusNever: '尚未检查更新',
+      updateStatusLastCheck: '上次检查：{time}',
+      updateStatusError: '上次检查失败：{error}',
+      updateStatusCheckNow: '检查更新',
       statusTitle: '同步状态',
       verifyTitle: '核对结果',
       statusDevice: '本机设备',
@@ -139,6 +161,28 @@ window.__ModuleLoader__.load({
       pluginCopied: 'Copied the shared folder path',
       pluginCopyFailed: 'Could not copy the path: {error}',
       pluginActionFailed: 'Action failed: {error}',
+      updateActionCheck: 'Check for updates',
+      updateActionAvailable: 'Update to v{version}',
+      updateActionRestart: 'Update installed — restart DSH to apply',
+      updateBusy: 'Checking for updates…',
+      updateUpToDate: 'You are on the latest version (v{version})',
+      updateInstalledReloaded: 'Updated to v{version} and reloaded',
+      updateInstalledRestart: 'Installed v{version} — restart DSH to apply',
+      updateAvailableToast: 'Version {version} is available — use Actions → Check for updates to install',
+      updateFailed: 'Update check failed: {error}',
+      updateStatusVersion: 'Plugin version',
+      updateStatusAuto: 'Automatic updates',
+      updateStatusChecking: 'Checking…',
+      updateStatusInstalling: 'Downloading and installing…',
+      updateStatusReloading: 'Reloading…',
+      updateStatusLatest: 'Up to date (v{version})',
+      updateStatusAvailable: 'Update v{latest} available (current v{current})',
+      updateStatusRestart: 'Installed v{version} — restart DSH to apply',
+      updateStatusDisabled: 'Off (manual check still available)',
+      updateStatusNever: 'Not checked yet',
+      updateStatusLastCheck: 'Last checked: {time}',
+      updateStatusError: 'Last check failed: {error}',
+      updateStatusCheckNow: 'Check for updates',
       statusTitle: 'Sync status',
       verifyTitle: 'Compare result',
       statusDevice: 'This device',
@@ -191,6 +235,7 @@ window.__ModuleLoader__.load({
         pluginMenu: null,
         pluginDialog: null,
         pluginBusy: null,
+        update: null,
         localeRevision: 0,
         health: { enabled: true, lastError: null, lastSyncAt: null },
         ready: false,
@@ -623,6 +668,51 @@ window.__ModuleLoader__.load({
       return time.toLocaleString();
     }
 
+    function updateTime(value) {
+      if (typeof value !== 'string' || value === '') return '';
+      const time = new Date(value);
+      return Number.isNaN(time.getTime()) ? value : time.toLocaleString();
+    }
+
+    function updateSummaryText(update, t) {
+      if (update === null || update === undefined) return t('updateStatusNever');
+      let text;
+      if (update.busy === 'checking') text = t('updateStatusChecking');
+      else if (update.busy === 'downloading' || update.busy === 'installing') text = t('updateStatusInstalling');
+      else if (update.busy === 'reloading') text = t('updateStatusReloading');
+      else if (update.restartRequired) {
+        text = t('updateStatusRestart', {
+          version: update.installedVersion ?? update.latestVersion ?? '?',
+        });
+      } else if (update.updateAvailable) {
+        text = t('updateStatusAvailable', {
+          latest: update.latestVersion ?? '?',
+          current: update.currentVersion ?? '?',
+        });
+      } else if (update.autoUpdate === false) {
+        text = t('updateStatusDisabled');
+      } else if (update.latestVersion) {
+        text = t('updateStatusLatest', { version: update.currentVersion ?? '?' });
+      } else {
+        text = t('updateStatusNever');
+      }
+      const extra = [];
+      if (update.lastError) extra.push(t('updateStatusError', { error: update.lastError }));
+      if (update.lastCheckedAt) {
+        extra.push(t('updateStatusLastCheck', { time: updateTime(update.lastCheckedAt) }));
+      }
+      return extra.length === 0 ? text : `${text} · ${extra.join(' · ')}`;
+    }
+
+    function updateActionText(update, busy, t) {
+      if (busy === 'update') return t('updateBusy');
+      if (update?.restartRequired) return t('updateActionRestart');
+      if (update?.updateAvailable && update?.latestVersion) {
+        return t('updateActionAvailable', { version: update.latestVersion });
+      }
+      return t('updateActionCheck');
+    }
+
     async function postOps(action) {
       let endpoint = await discoverEndpoint();
       if (endpoint === null) throw new Error(translate()('noToken'));
@@ -685,6 +775,37 @@ window.__ModuleLoader__.load({
           notifySync(t(data.skipped === 'disabled' ? 'pluginSyncSkipped' : 'pluginSyncDone'), data.skipped !== 'disabled');
           return;
         }
+        if (action === 'update') {
+          const data = await postOps('update');
+          const nextUpdate = data.update ?? store.state.update;
+          store.set({ update: nextUpdate });
+          const version = data.toVersion ?? nextUpdate?.latestVersion ?? nextUpdate?.currentVersion ?? '';
+          if (data.outcome === 'updated') {
+            notifySync(t('updateInstalledReloaded', { version }), true);
+          } else if (data.outcome === 'installed') {
+            notifySync(t('updateInstalledRestart', { version }), true);
+          } else if (data.outcome === 'up-to-date') {
+            notifySync(t('updateUpToDate', {
+              version: data.fromVersion ?? nextUpdate?.currentVersion ?? '',
+            }), true);
+          } else if (data.outcome === 'available') {
+            notifySync(t('updateAvailableToast', { version }), true);
+          } else {
+            throw new Error(nextUpdate?.lastError ?? `HTTP ${data?.outcome ?? 'update'}`);
+          }
+          try {
+            const refreshed = await postOps('status');
+            const patch = { update: refreshed.status?.update ?? nextUpdate };
+            if (store.state.pluginDialog?.kind === 'status') {
+              patch.pluginDialog = { kind: 'status', status: refreshed.status };
+            }
+            store.set(patch);
+          } catch {
+            // The next partials poll fills the state (and an open dialog) in again.
+          }
+          void refresh();
+          return;
+        }
         if (action === 'copyDir') {
           const data = await postOps('status');
           const dir = data?.status?.syncDir;
@@ -696,7 +817,10 @@ window.__ModuleLoader__.load({
       } catch (error) {
         const message = error?.message ?? String(error);
         store.set({ pluginError: message });
-        notifySync(t(action === 'copyDir' ? 'pluginCopyFailed' : 'pluginActionFailed', {
+        const key = action === 'copyDir'
+          ? 'pluginCopyFailed'
+          : action === 'update' ? 'updateFailed' : 'pluginActionFailed';
+        notifySync(t(key, {
           error: message,
         }), false);
       } finally {
@@ -1241,13 +1365,14 @@ window.__ModuleLoader__.load({
       if (menu === null) return null;
 
       const busy = state.pluginBusy;
+      const update = state.update;
       const width = 236;
       // In the collapsed rail the trigger is 36px wide, so opening beside it
       // keeps the menu clear of the icon column.
       const anchorLeft = menu.rail ? menu.rect.right + 8 : menu.rect.left;
       const left = Math.max(8, Math.min(anchorLeft, window.innerWidth - width - 8));
-      // Four 34px rows, their gaps, the divider, and the panel padding.
-      const estimatedHeight = 172;
+      // Five 34px rows, their gaps, the divider, and the panel padding.
+      const estimatedHeight = 208;
       const top = menu.rect.bottom + 6 + estimatedHeight <= window.innerHeight
         ? menu.rect.bottom + 6
         : Math.max(8, menu.rect.top - estimatedHeight - 6);
@@ -1329,6 +1454,7 @@ window.__ModuleLoader__.load({
           item('sync', t('pluginSyncNow')),
           item('status', t('pluginStatus')),
           item('verify', t('pluginVerify')),
+          item('update', updateActionText(update, busy, t)),
           h('div', {
             style: {
               height: 1, margin: '3px 4px',
@@ -1420,6 +1546,7 @@ window.__ModuleLoader__.load({
         const pending = Array.isArray(status?.pendingWorkspaces) ? status.pendingWorkspaces : [];
         const partials = Array.isArray(status?.partialSessions) ? status.partialSessions : [];
         const conflicts = Number.isFinite(status?.conflicts) ? status.conflicts : 0;
+        const update = status?.update ?? null;
         // A clean last error does not mean nothing needs attention: unresolved
         // conflicts, incomplete sessions, or unmapped workspaces do too.
         const attention = conflicts > 0 || partials.length > 0 || pending.length > 0;
@@ -1441,6 +1568,8 @@ window.__ModuleLoader__.load({
             : idle ? t('statusNever') : t('statusHealthy'));
         body = h('div', null,
           row(t('statusDevice'), `${status?.deviceName ?? '—'}  ·  ${status?.deviceId ?? '—'}`),
+          row(t('updateStatusVersion'), `v${update?.currentVersion ?? '—'}`),
+          row(t('updateStatusAuto'), updateSummaryText(update, t)),
           row(t('statusSyncDir'), h('div', null,
             h('div', null, `${status?.syncDir ?? '—'}${status?.cloud === true ? '  (iCloud)' : ''}`),
             h('button', {
@@ -1574,6 +1703,19 @@ window.__ModuleLoader__.load({
             },
           }, t('pluginActionFailed', { error: state.pluginError })),
           h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
+            dialog.kind === 'status' && h('button', {
+              type: 'button',
+              disabled: busy !== null,
+              onClick: () => { void runPluginAction('update'); },
+              style: {
+                border: 0,
+                boxShadow: 'inset 0 0 0 .5px var(--dsw-alias-border-l3, rgba(0,0,0,.12))',
+                borderRadius: 'var(--dsw-radius-sm, 8px)',
+                padding: '7px 14px', cursor: busy === null ? 'pointer' : 'default',
+                background: 'transparent', color: 'var(--dsw-alias-label-primary, #111111)',
+                fontFamily: 'inherit', fontSize: 13, opacity: busy === null ? 1 : 0.5,
+              },
+            }, busy === 'update' ? t('updateBusy') : t('updateStatusCheckNow')),
             h('button', {
               type: 'button',
               disabled: busy !== null,
@@ -1743,7 +1885,10 @@ window.__ModuleLoader__.load({
             lastError: typeof data?.lastError === 'string' ? data.lastError : null,
             lastSyncAt: typeof data?.lastSyncAt === 'string' ? data.lastSyncAt : null,
           };
-          store.set({ partials, workspaces, health, ready: true, error: null });
+          store.set({
+            partials, workspaces, health, ready: true, error: null,
+            update: data?.update ?? null,
+          });
           scheduleDecorate();
         } catch (error) {
           if (!controller.signal.aborted) {
