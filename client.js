@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
       workspaceClosed: '已关闭同步（创建者 {owner}）',
       workspaceClosing: '已关闭同步，等待参与设备封印（还有增量未回传）',
       workspaceClosingWait: '创建者正在关闭此工作区，等活动结束后自动继续',
-      workspaceClosingNote: '等待关闭中',
+      workspaceClosingNote: '等待关闭',
       workspaceOwner: '创建者：{owner}',
       excludeWorkspace: '仅在本机排除同步',
       includeWorkspace: '恢复本机同步',
