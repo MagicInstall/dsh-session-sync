@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
       workspaceExcluded: '仅本机排除，不参与跨终端同步',
       workspaceClosed: '已关闭同步（创建者 {owner}）',
       workspaceClosing: '已关闭同步，等待参与设备封印（还有增量未回传）',
+      workspaceClosingWait: '创建者正在关闭此工作区，等活动结束后自动继续',
+      workspaceClosingNote: '等待关闭中',
       workspaceOwner: '创建者：{owner}',
       excludeWorkspace: '仅在本机排除同步',
       includeWorkspace: '恢复本机同步',
@@ -28,6 +30,7 @@ window.__ModuleLoader__.load({
       reopenWorkspace: '重新开启同步（先完整上传一次）',
       closedByOther: '只有创建者 {owner} 可以重新开启',
       closingByOther: '创建者 {owner} 正在关闭同步：等它收齐尚未送达的增量后，本机会移除副本',
+      closingWaitByOther: '创建者 {owner} 正在关闭此工作区：当前活动结束后会自动继续',
       excludeDone: '已在本机排除「{title}」',
       includeDone: '已恢复「{title}」在本机的同步',
       closeDone: '已关闭「{title}」的同步；其他设备下次同步时会移除本地副本',
@@ -137,6 +140,8 @@ window.__ModuleLoader__.load({
       workspaceExcluded: 'Excluded on this machine only',
       workspaceClosed: 'Sync closed by its creator ({owner})',
       workspaceClosing: 'Sync closed; waiting for participating devices to seal (increments outstanding)',
+      workspaceClosingWait: 'The creator is closing this workspace; it will continue after activity ends',
+      workspaceClosingNote: 'Closing soon',
       workspaceOwner: 'Creator: {owner}',
       excludeWorkspace: 'Exclude on this machine only',
       includeWorkspace: 'Resume on this machine',
@@ -144,6 +149,7 @@ window.__ModuleLoader__.load({
       reopenWorkspace: 'Reopen sync (full upload first)',
       closedByOther: 'Only its creator {owner} can reopen it',
       closingByOther: 'Its creator {owner} is closing sync: pending increments are being collected first, then this machine drops its copy',
+      closingWaitByOther: 'Its creator {owner} is closing this workspace; it will continue after current activity ends',
       excludeDone: 'Excluded "{title}" on this machine',
       includeDone: 'Resumed "{title}" on this machine',
       closeDone: 'Closed "{title}" for every device; peers remove their copies on their next sync',
@@ -356,6 +362,13 @@ window.__ModuleLoader__.load({
         + '<circle cx="5.8" cy="8.9" r="0.8" fill="currentColor"/>'
         + '<circle cx="8" cy="8.9" r="0.8" fill="currentColor"/>'
         + '<circle cx="10.2" cy="8.9" r="0.8" fill="currentColor"/></svg>',
+      // Still waiting for the participant's active turn/job to end before it
+      // can seal. A pause mark distinguishes it from the three-dot closing state.
+      closingWait: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
+        + '<path d="M4.4 12.1h7a2.9 2.9 0 0 0 .4-5.8A4.1 4.1 0 0 0 4 7.2a2.5 2.5 0 0 0 .4 4.9Z" '
+        + 'stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>'
+        + '<path d="M6.3 7.3v3.1M9.7 7.3v3.1" stroke="currentColor" stroke-width="1.5" '
+        + 'stroke-linecap="round"/></svg>',
       closed: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
         + '<path d="M4.4 12.1h7a2.9 2.9 0 0 0 .4-5.8A4.1 4.1 0 0 0 4 7.2a2.5 2.5 0 0 0 .4 4.9Z" '
         + 'stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>'
@@ -387,12 +400,15 @@ window.__ModuleLoader__.load({
       const entry = workspaceEntry(workspaceId);
       if (entry?.closed === true) return 'closed';
       if (entry?.excluded === true) return 'excluded';
-      if (entry?.closing === true) return 'closing';
+      if (entry?.closing === true) {
+        return entry?.closingWaiting === true && entry?.isOwner !== true ? 'closingWait' : 'closing';
+      }
       return 'included';
     }
 
     function workspaceLabelKey(state) {
       if (state === 'closed') return 'workspaceClosed';
+      if (state === 'closingWait') return 'workspaceClosingWait';
       if (state === 'closing') return 'workspaceClosing';
       if (state === 'excluded') return 'workspaceExcluded';
       return 'workspaceIncluded';
@@ -401,6 +417,27 @@ window.__ModuleLoader__.load({
     function workspaceOwnerName(workspaceId) {
       const entry = workspaceEntry(workspaceId);
       return entry?.ownerName ?? entry?.owner ?? '';
+    }
+
+    const NOTE_ATTRIBUTE = 'data-session-sync-note';
+
+    /** A 4-5 character note beside the waiting badge, with the full text in title. */
+    function applyClosingNote(text, state, workspaceId) {
+      let note = text.querySelector(`:scope > [${NOTE_ATTRIBUTE}]`);
+      if (state !== 'closingWait') {
+        if (note !== null) note.remove();
+        return;
+      }
+      if (note === null) {
+        note = document.createElement('span');
+        note.setAttribute(NOTE_ATTRIBUTE, '');
+        note.style.cssText = 'flex:none;margin-inline-start:1px;font-size:11px;line-height:14px;'
+          + 'color:var(--dsw-alias-state-warn-primary,#d97706);white-space:nowrap;';
+        text.appendChild(note);
+      }
+      const t = translate();
+      note.textContent = t('workspaceClosingNote');
+      note.title = t('workspaceClosingWait', { owner: workspaceOwnerName(workspaceId) });
     }
 
     /**
@@ -433,6 +470,7 @@ window.__ModuleLoader__.load({
           badge.setAttribute('aria-label', label);
           badge.title = label;
         }
+        applyClosingNote(text, state, workspaceId);
         return;
       }
       if (badge !== null) badge.remove();
@@ -460,7 +498,7 @@ window.__ModuleLoader__.load({
         'font:inherit',
         `color:${state === 'included'
           ? 'var(--dsw-alias-state-success-primary, #16a34a)'
-          : state === 'closing'
+          : state === 'closing' || state === 'closingWait'
             ? 'var(--dsw-alias-state-warn-primary, #d97706)'
             : 'var(--dsw-alias-label-tertiary, #8a8a8a)'}`,
       ].join(';');
@@ -484,6 +522,7 @@ window.__ModuleLoader__.load({
         badge.style.background = 'transparent';
       });
       text.appendChild(badge);
+      applyClosingNote(text, state, workspaceId);
     }
 
     function decorateWorkspaceRows() {
@@ -503,7 +542,7 @@ window.__ModuleLoader__.load({
       const hiddenWorkspaces = new Set();
       const hiddenSessions = new Set();
       for (const [workspaceId, item] of store.state.workspaces) {
-        if (item?.closing !== true || item?.isOwner === true) continue;
+        if (item?.hidden !== true) continue;
         hiddenWorkspaces.add(workspaceId);
         for (const sessionId of item?.hiddenSessionIds ?? []) hiddenSessions.add(sessionId);
       }
@@ -955,7 +994,7 @@ window.__ModuleLoader__.load({
       const entry = state.workspaces.get(menu.workspaceId);
       const syncState = workspaceState(menu.workspaceId);
       const closed = syncState === 'closed';
-      const closing = syncState === 'closing';
+      const closing = syncState === 'closing' || syncState === 'closingWait';
       const settling = closed || closing;
       const excluded = syncState === 'excluded';
       const isOwner = entry?.isOwner === true;
@@ -987,7 +1026,7 @@ window.__ModuleLoader__.load({
       };
       const statusColor = syncState === 'included'
         ? 'var(--dsw-alias-state-success-primary, #16a34a)'
-        : syncState === 'closing'
+        : syncState === 'closing' || syncState === 'closingWait'
           ? 'var(--dsw-alias-state-warn-primary, #d97706)'
           : 'var(--dsw-alias-label-tertiary, #8a8a8a)';
       const hintStyle = {
@@ -1095,7 +1134,7 @@ window.__ModuleLoader__.load({
           }, t('forceClose')),
           settling && !isOwner && h('div', {
             style: hintStyle,
-          }, t(closed ? 'closedByOther' : 'closingByOther', { owner: ownerName || '—' })),
+          }, t(closed ? 'closedByOther' : syncState === 'closingWait' ? 'closingWaitByOther' : 'closingByOther', { owner: ownerName || '—' })),
           !isOwner && h('button', {
             type: 'button', role: 'menuitem',
             onClick: () => act('become-creator'),
@@ -2020,6 +2059,7 @@ window.__ModuleLoader__.load({
         for (const row of document.querySelectorAll(`[${ROW_ATTRIBUTE}]`)) {
           row.removeAttribute(ROW_ATTRIBUTE);
           for (const badge of row.querySelectorAll(`[${BADGE_ATTRIBUTE}]`)) badge.remove();
+          for (const note of document.querySelectorAll(`[${NOTE_ATTRIBUTE}]`)) note.remove();
           for (const text of row.querySelectorAll('[data-session-sync-layout]')) {
             text.removeAttribute('data-session-sync-layout');
             text.style.removeProperty('flex-direction');

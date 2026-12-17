@@ -1555,9 +1555,21 @@ lgActive = true
 await lgB.sync('lg-b-active')
 assert.equal(await pathExists(lgSealFile), false)
 assert.equal(lgB.state.workspaces[keyLG].sealing, true)
+// While active work delays the seal, the participant keeps the workspace
+// visible in a distinct closingWait state (so the sidebar can show its cloud
+// and short note); only the actual closing state hides rows.
+let lgWaitState = (await lgB.workspaceSyncStates()).find(item => item.key === keyLG)
+assert.equal(lgWaitState?.closing, true)
+assert.equal(lgWaitState?.closingWaiting, true)
+assert.equal(lgWaitState?.hidden, false)
+assert.deepEqual(lgWaitState?.hiddenSessionIds, [])
 lgActive = false
 await lgB.sync('lg-b-idle')
 assert.equal(await pathExists(lgSealFile), true)
+lgWaitState = (await lgB.workspaceSyncStates()).find(item => item.key === keyLG)
+assert.equal(lgWaitState?.closingWaiting, false)
+assert.equal(lgWaitState?.hidden, true)
+assert.equal(lgWaitState?.hiddenSessionIds.includes('lg-1'), true)
 // Finish the three-phase close (committing + ack) so state becomes closed.
 await lgA.sync('lg-a-commit')
 await lgB.sync('lg-b-ack')
@@ -1599,6 +1611,99 @@ await lgB.sync('lg-b-purge')
 assert.equal(pLgB.sessions.has('lg-1'), false)
 assert.equal(lgB.state.workspaces[keyLG].detached, true)
 console.log('quiesce gate + late-write guard ok')
+
+
+// ── Deferred purge with a live session: late guard stays armed ─────────────
+const sharedLP = path.join(root, 'shared-live-pending')
+const lpDirA = path.join(root, 'lp-a')
+const lpDirB = path.join(root, 'lp-b')
+for (const dir of [lpDirA, lpDirB]) await fsp.mkdir(dir, { recursive: true })
+const pLpA = new FakePersistence()
+const rLpA = new FakeRegistry()
+const pLpB = new FakePersistence()
+const rLpB = new FakeRegistry()
+await rLpA.create(lpDirA, 'Live Pending')
+await rLpB.create(lpDirB, 'Live Pending')
+const lpCtxA = makeCtx(pLpA, rLpA)
+const lpCtxB = makeCtx(pLpB, rLpB)
+const lpBaseGet = lpCtxB.get.bind(lpCtxB)
+let lpLive = false
+lpCtxB.get = (name) => {
+  if (lpLive && (name === 'agents' || name === 'sessions')) {
+    return { get: id => (id === 'lp-1' ? { live: true } : undefined) }
+  }
+  return lpBaseGet(name)
+}
+const lpA = new SyncEngine({
+  ctx: lpCtxA,
+  config: { stateDir: path.join(root, 'state-lp-a'), syncDir: sharedLP, deviceName: 'A' },
+  log,
+})
+const lpB = new SyncEngine({
+  ctx: lpCtxB,
+  config: { stateDir: path.join(root, 'state-lp-b'), syncDir: sharedLP, deviceName: 'B' },
+  log,
+})
+await lpA.init()
+await lpB.init()
+const keyLP = Object.keys(lpA.state.workspaces)[0]
+pLpA.addSession('lp-1', lpDirA, [{ type: 'user/message', text: 'one' }])
+await lpA.sync('lp-a1')
+await lpB.sync('lp-b1')
+await lpA.closeWorkspace(keyLP)
+await lpB.sync('lp-b-seal')
+await lpA.sync('lp-a-commit')
+await lpB.sync('lp-b-ack')
+await lpA.sync('lp-a-close')
+let lpLife = JSON.parse(await fsp.readFile(
+  path.join(sharedLP, 'meta', 'lifecycle', `${safeSegment(keyLP)}.json`), 'utf8',
+))
+assert.equal(lpLife.state, 'closed')
+const lpGen = lpLife.generation
+// The session is still live (idle) when closed arrives: the purge is deferred
+// but the seal snapshot and pre-step hold must stay armed.
+lpLive = true
+await lpB.sync('lp-b-closed-live')
+assert.equal(pLpB.sessions.has('lp-1'), true)
+assert.equal(lpB.state.workspaces[keyLP].detached, true)
+assert.equal(lpB.state.workspaces[keyLP].detachPending, true)
+assert.equal(lpB.state.workspaces[keyLP].sealedGeneration, lpGen)
+assert.equal(lpB.isSessionClosingHold('lp-1'), true)
+// A late local write is still noticed (no snapshot was discarded).
+pLpB.appendEvents('lp-1', [{ type: 'user/message', text: 'late while live' }])
+await lpB.sync('lp-b-late-live')
+assert.equal(lpB.state.workspaces[keyLP].lateGeneration, lpGen)
+assert.equal(pLpB.sessions.get('lp-1').events.length, 2)
+// The closed purge removed the registry entry before discovering the late write.
+assert.equal(rLpB.list().length, 0)
+// Reviewer sees late, reverts to closing gen+1, imports the late event.
+await lpA.sync('lp-a-sees-late-live')
+lpLife = JSON.parse(await fsp.readFile(
+  path.join(sharedLP, 'meta', 'lifecycle', `${safeSegment(keyLP)}.json`), 'utf8',
+))
+assert.ok(lpLife.state === 'closing' || lpLife.state === 'committing')
+assert.equal(lpLife.generation, lpGen + 1)
+assert.equal(pLpA.sessions.get('lp-1').events.length, 2)
+// B reattaches the workspace (it had been detached by the deferred purge),
+// re-seals the new generation and the normal close round completes again.
+await lpB.sync('lp-b-reattach')
+assert.equal(lpB.state.workspaces[keyLP].detached, undefined)
+assert.equal(lpB.state.workspaces[keyLP].detachPending, undefined)
+assert.equal(lpB.state.workspaces[keyLP].sealedGeneration, lpGen + 1)
+await lpA.sync('lp-a-commit-2')
+lpLife = JSON.parse(await fsp.readFile(
+  path.join(sharedLP, 'meta', 'lifecycle', `${safeSegment(keyLP)}.json`), 'utf8',
+))
+assert.equal(lpLife.state, 'closed')
+// B is still live: the purge is deferred again, with its snapshot intact.
+await lpB.sync('lp-b-ack-2')
+assert.equal(lpB.state.workspaces[keyLP].detachPending, true)
+assert.equal(pLpB.sessions.has('lp-1'), true)
+lpLive = false
+await lpB.sync('lp-b-final-purge')
+assert.equal(pLpB.sessions.has('lp-1'), false)
+assert.equal(lpB.state.workspaces[keyLP].detached, true)
+console.log('deferred live purge late guard ok')
 
 console.log('logs', logs.slice(-6))
 console.log('OK')
