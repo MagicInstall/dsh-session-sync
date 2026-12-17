@@ -1,0 +1,217 @@
+# 跨终端会话同步：设计与使用
+
+## 目标
+
+在两台（或多台）macOS 机器之间切换使用 DSH 时，让会话历史和工作区列表保持连贯，但**不移动项目文件**，也不长期占用云盘空间。
+
+## 数据流
+
+```text
+机器 A                         共享文件夹                       机器 B
+会话日志 ──增量事件──▶  out/A/<session>/<from>-<to>.zst  ◀──读取并导入── 会话日志
+                              meta/devices/A.json
+                              meta/workspaces/A.json  ◀──工作区路径映射──▶
+                              meta/lifecycle/<key>.json ◀──创建者 open/closed──▶
+                              meta/acks/A.json        ◀──已导入回执──
+```
+
+1. **导出**：A 读取本机会话日志中尚未导出的尾部事件，按批写入 `incrementsDir/A/`。即使还没有对端设备也会完整导出；只有所有已知设备确认后才删除。
+2. **导入**：B 扫描其他设备的 `out/`，从连续的批次开始把事件追加到本机会话。新建会话时使用 B 本机的工作区路径作为 `cwd`。
+3. **回执**：B 在 `meta/acks/B.json` 记录已导入到的位置。
+4. **回收**：A 看到所有需要该工作区的设备都确认收到后，删除自己的增量文件（已发布排除该工作区的设备不计入等待，见“排除工作区”），共享文件夹回到 KB 级。
+
+会话 ID 在导入时保持不变，因此子代理关系、引用和标题都能继续使用。
+
+## 工作区映射
+
+每个工作区有一个跨机器的稳定键（`ws_xxx`）。每台机器在 `meta/workspaces/<device>.json` 里记录该键对应的本地路径和本机 DSH 工作区记录 ID。远端会话导入时：
+
+- 若该键已映射到本机目录且目录存在，会话以本机路径作为 `cwd` 创建，并挂到对应工作区；
+- 若该键尚未映射，或映射的只是可重建的占位目录，插件在 `workspaceRoot`（默认 `~/Documents/deepseek-harness`）下按工作区标题创建目录，注册为本机工作区并标记 `provisional`，然后导入会话；
+- 只有关闭 `createMissingWorkspaces` 或目录创建失败时，会话才保持待处理，`/sync` 会列出键和远端路径，用 `/sync map <key> <path>` 指定本机目录。
+
+工作区键的绑定顺序：本机已有同路径工作区 → 直接绑定；本机存在唯一同名工作区 → 绑定；远端路径在本机存在 → 自动注册并绑定；否则创建占位目录并绑定。
+
+占位目录名取工作区标题，去掉 `/ \ : * ? " < > |` 和控制字符，最长 64 字符；重名时追加工作区键的短哈希。根目录下已存在的同名目录（包括用户自己的项目）一律不复用，避免把无关目录误绑成工作区。映射记录里的 `provisional` 只存在本机状态中，不会写进共享的 `meta/workspaces`。工作区存在期间如果占位目录被删除，下次导入会按记录的原路径重建，避免同一个键在多个目录之间漂移。
+
+占位工作区指向的是一个空目录。真实项目目录就位后运行 `/sync relink <key> <真实路径>`：如果旧路径是空的占位目录，relink 会先自动删除它，再建立旧路径 → 新路径的符号链接并迁移会话；占位目录非空时拒绝自动删除。relink 完成后 `provisional` 标记消失。
+
+导入时会把日志里的 `working-directory/change` 事件的 `data.cwd` 一并改写（前缀映射），避免会话恢复后工作在旧路径。
+
+### 移动工作区
+
+`/sync relink <key> <new-path>`：
+
+1. 在旧路径建立指向新路径的符号链接；旧路径若已存在，必须是指向新路径的符号链接，或是一个空的占位目录（会被自动删除后重建链接）；
+2. 在本机注册新路径的工作区；
+3. 把旧工作区的会话挂到新工作区（DSH 用 realpath 校验，符号链接使旧 `cwd` 仍能解析到新目录）；
+4. 删除旧工作区记录，更新本机映射。
+
+已有会话的 header `cwd` 保持旧路径，但经符号链接解析后指向新目录，所以继续对话和打开文件都正常。
+
+### 会话迁移到另一个工作区
+
+会话被挂到别的工作区（或 DSH 改了它的 header `cwd`）后，本地 `state.json` 的 `export[sessionId].workspaceKey` 会过时。导出时逐会话比较 `keyForCwd(header.cwd)` 与缓存键：
+
+- 一致：按增量继续导出；
+- 不一致：判定会话已换工作区，删掉本机为它导出的旧批次，`fromSeq` 归零，按新键完整重发，并更新缓存键。
+
+这样对端不会把它建在旧工作区。该判断只看 `cwd`，与事件数量无关，所以即使会话内容没变、本会因 `sizeBytes` 相同而跳过导出，也会触发重发。对端已导入的会话不受影响：工作区键只决定新会话的创建位置，本机已有副本的 `cwd` 不变。
+
+## 排除工作区
+
+每台机器可以在本机状态里给工作区映射加 `excluded: true`，并把当前排除的工作区发布到 `meta/exclusions/<device>.json`。排除标记本身仍只写 `state.json`，不写共享的 `meta/workspaces/<device>.json`，因此各台机器可以排除不同的工作区；发布排除状态只是让对端知道“这台机器不会再来确认这些工作区的增量”，不影响其他机器之间的同步。
+
+- **导出**：`exportSessions()` 先用 `keyForCwd(header.cwd)` 求出工作区键；键被排除时跳过该会话，并删除本机已排队的批次、清空 `state.export[sessionId]`，所以恢复后从 seq 0 重发完整历史。
+- **导入**：新会话从首批的 `meta.workspaceKey` 判断；本机已有副本按 `header.cwd` 判断。被排除时不导入、也不写 ACK。
+- **未同步完**：被排除工作区的会话不再因为 catalog 缺尾而阻止打开（它不会再收到尾部），`computePartialSessions()` 会把这些会话从警告列表里剔除。
+- **catalog**：排除时把该工作区已同步会话的最后 seq 记进 `state.excludedCatalog`（`purgeWorkspaceExports()` 和导出跳过分支都会记录），`writeCatalog()` 仍把它写进共享 catalog。其他机器的副本缺尾时会被标成“未同步完”并阻止打开，不会把截断副本当成完整内容；恢复同步时清掉这些保留项，由正常导出接管。
+- **清理**：排除时 `purgeWorkspaceExports(key)` 删除本机 outbox 中该工作区所有会话的批次并清空导出进度；对端已经导入的副本不受影响。
+- **回收**：`collectGarbage()` 逐批次求出工作区键（优先用 `state.export` 的缓存，其次会话 header，最后读批次 meta），对已发布该工作区排除的对端跳过 ACK 等待。其余设备确认后批次立即删除，不会因为某台机器永久排除而留在共享目录。
+- **恢复**：恢复同步时 `setWorkspaceExcluded(key, false)` 在 `resumed` 里记录时间戳；其他机器在下一次导出时看到新的时间戳，会删除自己该工作区的旧批次并从 seq 0 完整重发，所以已被回收的内容仍能补回（依赖对端仍保留本地会话副本）。
+
+`/sync exclude|include <工作区>`、工具 `session_sync` 的 `exclude`/`include` 动作，以及侧栏云朵菜单里的排除/恢复都调用 `engine.setWorkspaceExcluded()`。参数按“工作区键 → 本机工作区 id → 本机路径 → 唯一名称”的顺序解析；排除/恢复后自动触发一次后台同步。工作区名称或路径不唯一时返回候选列表，不猜。
+
+## 工作区创建者与关闭同步
+
+一个工作区的同步集合由它的**创建者**（最先把它放进同步的那台机器）管理。创建者写入共享目录的 `meta/lifecycle/<safeSegment(key)>.json`，其他机器只读：
+
+```json
+{ "v": 1, "key": "ws_...", "owner": "dev_...", "ownerName": "A",
+  "state": "open | closing | closed", "generation": 1,
+  "openedAt": "...", "closingAt": null, "closedAt": null, "updatedAt": "..." }
+```
+
+- **认领**：`claimLifecycle()` 在键还没有被任何对端发布时直接认领（`wx` 创建，第一次写入者胜出）。如果键已经被对端发布（例如从 0.6.x 升级，双方早就在同步同一个键），用 `electOwner()` 选出一个创建者：比较各设备在 `meta/workspaces/<device>.json` 里发布的 DSH 工作区 `createdAt`，最早注册的机器胜出；都没有 `createdAt` 时按设备首次加入顺序（`meta/devices` 的 `joinedAt`）和设备 id 兜底。只有胜出者写 lifecycle，其他机器等待。**创建者身份绝不会自动转移**：租约过期、创建者设备被 `/sync forget` 删掉，都不会触发接管；只能由参与者显式“成为创建者”。
+- **设备租约与休眠**：`deviceLeaseMs`（默认 7 天，`0` = 永不过期）；`touchDevice()` 每轮同步刷新 `lastSeenAt`，`isDeviceDormant()` 判定 `now - lastSeenAt > deviceLeaseMs`。休眠设备：① `collectGarbage()` 跳过它的 ACK 等待（`dormantPeers`），但**它是该工作区 lifecycle 的 owner 时绝不跳过**——创建者可以一直不在线，为它保留的批次永远不按租约回收；② `closingParticipantIds()` 跳过它，所以休眠参与者不挡住收尾（`closingDrained` 只要求未休眠参与者封印）；③ `computePartialSessions()` 不再用休眠者的旧 catalog 报“未同步完”，但创建者的 catalog 仍算数；④ 导出成功时 `knownPeers` 只保留 `activePeers`（去掉休眠者），它租约续上回来时就会落进 `newPeers` → `forceFull` 从 seq 0 重发全部会话（它被回收的批次因此补齐）。休眠不删除设备文件/workspace 映射/历史；也不会改变 owner。
+- **显式成为创建者（不自动接管）**：`becomeCreator(ref)` 只允许“持有该工作区且未 detached”的参与者显式调用（云朵菜单“成为创建者（接管创建者身份）” → `POST /workspaces {action:'become-creator'}`；`session_sync.become_creator`；`/sync become <工作区>`）。它把 lifecycle 的 `owner` 改成 `this.me`、`ownerName` 改成本机名、`generation+1`，清掉本机的 `excluded`/`sealing`/`sealedGeneration`，state（open/closing/closed）保持不变；原创建者继续正常同步但失去创建者权限。closing 中接管后 generation 变了，其他参与者需要按新代际重新封印。`reconcileWorkspaceLifecycles` / `ensureLifecycle` / `closeWorkspace` / `reopenWorkspace` 不再用 `ownerDeviceGone` 之类的逻辑自动接管。
+- **关闭先收尾（closing）**：`closeWorkspace()` 先 `settleRunningSync()` 等当前同步结束，只允许创建者执行。它先写 `state: "closing"`、`generation+1`、`closingAt`，本机停止导出（`exportSessions` 对 owner 跳过）但继续导入。对端读到 `closing` 后**不删除**本地副本：在自己的下一轮照常导出该工作区的增量，然后写 `meta/lifecycle-seals/<safe(key)>/<safe(device)>.json`（`{key, deviceId, generation, sealedAt, sessions: { sessionId: 已导出 seq }}`），并把 `record.sealedGeneration` 记为当前代际，此后该工作区不再导出新增量。
+- **收尾判定**：每轮 `runSync` 的导出之后调用 `advanceClosingLifecycles(outbound)`。创建者从 `meta/workspaces/*.json` 找出仍发布该 key、且没有本机排除的对端作为参与者（`closingParticipantIds`），要求每个参与者都有当前 generation 的封印，且创建者本地该会话的事件数（`persistence.stat().eventCount`）不小于封印里的 seq（`closingDrained`）。全部满足才调用 `finalizeClose()`：`purgeWorkspaceExports(key, {keepCatalog:false})` 清空待发送增量/游标、清 `excludedCatalog`、置 `excluded`、写 `state:"closed"`，再删掉 `meta/lifecycle-seals/<key>/`。这保证了「A 离线时关闭、B 期间又有增量」时，A 重新上线先导入 B 的增量再关闭；有参与者未封印时会停在 closing。
+- **等待与强制**：`/sync close` 在 closing 状态重复调用只会报告还在等哪些设备；`/sync reopen` 在 closing 状态可取消关闭（同样走完整上传）。`closeWorkspace(ref, {force:true})`（`/sync close --force <工作区>`、`session_sync.close` 的 `force:true`、POST 的 `force:true`）跳过等待直接 `finalizeClose`，会丢掉未回传的增量。`/sync forget <设备>` 会使它不再出现在参与者里（但不会把创建者身份转给谁；要换创建者请显式 `becomeCreator`）。超过 `deviceLeaseMs` 未同步的参与者会先被当作休眠，不再阻挡收尾；创建者不会因租约被跳过。
+- **对端清理**：每次同步在导入之前运行 `reconcileWorkspaceLifecycles()`。非创建者读到 `closed` 时调用 `purgeClosedWorkspace()`：
+  1. 按 `state.export[sessionId].workspaceKey` 和 `keyForCwd(header.cwd)` 找出该工作区的会话，逐个删除（优先用 `sessionPersistence.delete`，否则按 `stat().location.path` 删除会话目录并 emit `api-session/removed`）；活动中的会话跳过，留给下一轮；
+  2. 删除本机 outbox、导出游标和 `excludedCatalog` 里的对应项；
+  3. `workspaceRegistry.delete()` 移除侧栏工作区，空的自建占位目录 `rmdir`（真实项目目录不动）；
+  4. 本地记录标记 `detached`，保留 `path`/`title`/`provisional` 供重开复用；`writeWorkspaceFile()` 不再发布它，`workspaceSyncStates()` 也不再返回它。
+- **重开**：`reopenWorkspace()` 只允许创建者，`closed` 或 `closing` 状态都可以（后者等于取消关闭）。清掉 `excluded` 后先 `resetWorkspaceExports()` 再调用 `exportSessions()`，从 seq 0 完整上传；任一会话失败则恢复 `excluded`、保持原状态供重试。全部成功后写 `state: "open"`、`generation+1`、`closedAt: null`，并清掉 `record.sealing/sealedGeneration` 和 seals 目录。因为 open 在完整上传之后才发布，对端不会看到半截历史。
+- **对端恢复**：对端读到 open 且本地记录是 `detached` 时运行 `reviveDetachedWorkspace()`，按记忆的本机路径重新注册工作区（占位目录不存在则由随后的导入重建）；同一轮导入会从 seq 0 建出完整会话。
+- **导入/导出**：本机排除（`excluded`）或被创建者关闭后本地移除（`detached`）由 `isWorkspaceInactive()` 跳过；创建者处于 `closing` 时 `exportSessions` 跳过但 `importSessions` 仍允许（收尾需要），对端在 `closing` 且未封印时仍可导出、封印后跳过；`state: "closed"` 且非创建者由 `isWorkspaceClosed()` 跳过。
+- **与仅本机排除的区别**：`exclude` 不写 lifecycle、不删对端副本；`close` 写 lifecycle、让对端删除副本、只有创建者能做。
+
+### 侧栏图标
+
+当前 `@deepseek-ai/dsh-client-ui-workspace` 没有给工作区标题分配 slot（只有会话行的 leading/trailing/hover 三个 seat），`sidebar.workspaces` 又是 `single` 种类，不能叠加装饰。客户端因此监听侧栏里稳定的 `data-row-key="workspace:<workspaceId>"` 行，在标题容器内追加一个 14px 徽标：
+
+- 参与同步：绿色云朵 + 勾，提示“参与跨终端同步”；
+- 已排除：灰色云朵 + 斜线，提示“已排除，不参与跨终端同步”；
+- 已关闭、但还在等参与设备封印：琥珀色云朵 + 三个点，提示“已关闭同步，等待参与设备封印（还有增量未回传）”（对应 `workspaceSyncStates()` 的 `closing: true`；真正 `closed` 后变回灰色云朵 + 减号）。创建者的云朵菜单在这个状态下多一项“强制封印（不等待参与者增量）”，点击后确认（`forceCloseConfirm`）并 POST `{workspaceId, action: 'close', force: true}` → `closeWorkspace(ref, {force:true})` → 立即 `finalizeClose()`。
+- **创建者的皇冠**：`isOwner` 的工作区，以上四种状态图标上方都会多一个小皇冠（`SYNC_GLYPHS_OWNER`：在每个 `SYNC_GLYPHS` 内容前加 `OWNER_CROWN_GLYPH`，云端正文 `translate(0 1.6)` 下移留位；菜单状态行也用同一个 `glyphForState(state, isOwner)`）。徽标记录 `data-session-sync-owner`，`becomeCreator` 改变 `isOwner` 后会重建徽标、立刻出现/去掉皇冠。
+
+同时把标题容器改成横向排列，让图标紧挨名称。行被 React 复用或重建时由 `MutationObserver`（只在新增节点属于工作区行时调度）补齐，避免在聊天流式渲染时频繁查询。状态来自 `GET /plugins/session-sync/partials` 的 `workspaces` 数组，每 5 秒刷新一次；切换动作通过 `POST /plugins/session-sync/workspaces` 发回 Host，两个路由都用进程内 token 校验。图标只出现在按工作区分组/工作区树的标题行；单列表视图没有标题行。菜单对创建者额外提供“关闭工作区同步（其他设备删除本地副本）”/“重新开启同步（先完整上传一次）”；关闭中还会提供“强制封印（不等待参与者增量）”。对非创建者在关闭/正在关闭状态下只显示对应说明；所有非创建者（仍在工作区里的参与者）的菜单里都有“成为创建者（接管创建者身份）”，确认后发 `POST {action:'become-creator'}` → `becomeCreator()`（不会自动发生）。
+
+图标本身是一个 `<button>`：点击会在 `shell.overlay` 里打开一个锚定在图标旁的小菜单（`WorkspaceSyncMenu`），菜单里有当前状态和排除/恢复项。它是工作区级操作的唯一图形入口；宿主的工作区右键菜单不再由本插件扩展。点击、`pointerdown` 和 Enter/Space 都会阻止冒泡，避免触发行展开或拖拽。
+
+### 插件页操作菜单
+
+「插件」页的 bundle 详情页由 `@deepseek-ai/dsh-client-ui-plugin-manager` 提供，它声明了 `plugins.detail.actions` 槽位，把条目渲染在标题栏右侧、开关和卸载按钮之前。本插件在该槽位注册一个「操作」按钮，只对 `subject.kind === 'bundle' && subject.pkg.name === '@local/session-sync'` 渲染；其他 bundle 或 row 的详情页返回 `null`。
+
+菜单本身和状态对话框都注册在 `shell.overlay`，用固定定位渲染，避免详情页滚动容器或 `overflow` 裁掉下拉内容。按钮点击时把 `getBoundingClientRect()` 存进内存 store，菜单据此选择向下或向上展开；滚动、窗口尺寸变化、Escape 和点击遮罩都会关闭。
+
+四个动作都走 Host 的 `POST /plugins/session-sync/ops`，请求体是 `{ action: 'status' | 'sync' | 'verify' }`：
+
+- `status` 调 `engine.status()`，返回设备、目录、上次同步、待发送/待导入统计、未同步会话、冲突、待映射工作区、对端和最近错误；
+- `sync` 调 `engine.sync('ui')`，返回 report 和同步后的 status；
+- `verify` 调 `engine.verify()`，返回 `reports` 数组（`peer / same / different / missing / samples`，其中 `samples` 是 `{ kind: 'missing' | 'different', sessionId, local?, peer? }`，供 UI 按语言渲染）和同步后的 status。
+
+这条路由和 `/plugins/session-sync/partials`、`/workspaces` 一样用进程内 token 校验，只接受 POST，请求体上限 64 KiB。UI 不复制引擎逻辑，和 `/sync` 命令、`session_sync` 工具调用的是同一套方法；「复制共享目录路径」先取一次 status，再用 `navigator.clipboard.writeText` 写入剪贴板。
+
+### 新会话按钮下方、滚动区之外
+
+`sidebar.session.action` 是 `hoc` 槽位，包住 New Session 行里的 Tooltip + 按钮，owner props 只有 `{ wide }`，原内容以 `children` 传入。插件注册 `session-sync-dock`，返回一个纵向列：**原来的 New Session 内容在上，同步行在下**。这个 HOC 位于 `.newSessionRow` 里，而 `.newSessionRow` 是 `.scrollRegion` 之前的兄弟节点，所以同步行在滚动区之外，下面的面板列表（插件/更多）和工作区列表滚动时它保持不动。
+
+- 展开时是 42px 的整行：云朵图标 + 「同步」+ 下拉箭头 + 右侧状态；折叠成 56px 图标栏时是 36px 图标按钮，状态点/数字叠在右上角。同步行用 `wide` 切换两种布局。
+- 宿主只在当前 Peer 可以新建会话时渲染这一行（`canStartSession`）；没有新建会话权限时它和 New Session 一起消失。
+- `sidebar.session.action` 是 HOC，别的插件也会包这一行。官方 `@deepseek-ai/dsh-deepseek-chat-import` 以默认 order 0 在外层追加一个 38px 导入按钮，本插件 order 20 在内层；两者同时启用时导入按钮会与本插件的列并排，列宽减去 38px（New Session 与同步行都变窄）。当前 profile 没有启用 chat-import；以后同时使用时可以接受这种并排，或调整 order 后重新检查。
+- 状态来自和侧栏云朵图标同一个 5 秒轮询。`GET /partials` 同时返回 `enabled`、`lastError`、`lastSyncAt`，加上 `partials.size`，得到灰（尚未读到 / 本次启动后尚未同步 / 同步关闭）、绿（正常）、琥珀（有未同步完的会话，数字是会话数）、红（最近一次同步或轮询失败）四种状态；悬停只显示短标题和状态，有上次同步时间时再加一行，避免把整段状态塞进可访问名称。
+- 点击打开的是和插件详情页同一个操作菜单。入口用 `openPluginMenu(anchor, 'session', { rail: !wide })` 把按钮矩形和触发元素写进内存 store，菜单仍在 `shell.overlay` 里固定定位；折叠/展开侧栏时会把已打开的菜单关掉。
+- 侧栏入口没有复制引擎逻辑：菜单里的动作仍然走 `POST /plugins/session-sync/ops` 和 `/workspaces`。
+
+### 地址与令牌的传递（桌面应用）
+
+桌面应用不通过 Host 的 `webServer` 渲染 index：它自己从 `dsh-web-frontend/dist` 读取静态 `index.html`，再用 IPC 把 Host 收集到的注入表交给页面（`dshDesktopBoot.ready()` → `applyIndexInjections`）。因此 `tapIndex` 这种只改服务端 HTML 的写法在桌面窗口里**永远到不了页面**，页面拿不到 token，云朵图标菜单能打开但“排除此工作区”会静默失败。
+
+插件改为在 `webserver/index-inject` 事件里推入两条结构化注入行：
+
+- `{ kind: 'global', name: '__DSH_SESSION_SYNC__', value: { token, route, action, ops } }`：浏览器页面和桌面启动载荷都会执行；
+- `{ kind: 'html', placement: 'head', html: '<meta name="dsh-session-sync-*">' }`：服务端渲染的页面可以直接从 HTML 里重新发现地址（含 `dsh-session-sync-ops`）。
+
+客户端先读 `globalThis.__DSH_SESSION_SYNC__`，再读 meta；两者都没有时重新请求当前 index 解析注入（服务端渲染的页面可自愈）。请求遇到 403（页面早于一次 Host 插件重载）也会强制重新发现一次并重试。token 用 `globalThis[Symbol.for('@local/session-sync/token')]` 在进程内共享，插件重载不会让它失效；只有 Host 进程重启才会换新 token，而桌面窗口也会随重启重建。
+
+所有失败路径都会经宿主的通知服务给出可见提示（没有通知服务时退回 console），不再静默返回。
+
+工作区右键菜单不再追加本插件的条目：工作区级的操作只放在云朵图标菜单里（`WorkspaceSyncMenu`），避免同一个动作在宿主菜单里重复出现。`contextMenus` 服务仍然保留，用它的 `notify()` 显示同步结果和失败提示；`package.json` 的 `dsh.client.inject` 仍列着 `@deepseek-ai/dsh-client-ui-context-menu` 只是为了这个服务的加载顺序。通知服务不可用时仍然退回 console。
+
+### 新设备加入
+
+`exportSessions()` 把不在 `state.knownPeers` 里的设备视为新对端。只要本机回收过增量（`state.gcRemoved > 0`），就删除自己的旧批次并把每个会话从 seq 0 重新导出（`forceFull`）；尚未回收的批次本来就在共享目录里，新设备可以直接导入。因此回收不会让后来加入的机器丢历史，代价是它加入时相关机器会做一轮全量重传，之后回到增量。
+
+`knownPeers` 只在一轮导出完全没有失败时更新，所以失败的轮次会在下一次继续按全量重试。新设备是否出现取决于它写入的 `meta/devices/<id>.json` 是否已被其他机器看到，跨机文件同步有延迟时最多等一个同步周期。
+
+## 冲突
+
+导入一批事件时，如果本机在同一区间已有不同的事件（说明两台机器都从同一个点继续了对话），插件不会覆盖任何一方：写入 `meta/conflicts/` 记录，跳过该会话并保留增量文件。此时可以用 `/sync` 查看冲突，并手动决定保留哪边（当前版本不自动合并）。
+
+## 已同步数据的回收
+
+- 每台机器的 `meta/acks/<device>.json` 记录它已从其他设备导入到的位置；`meta/catalog/<device>.json` 记录它当前每个会话的事件计数，供 `/sync verify` 核对。
+- 增量目录由 `incrementsDir` 配置，默认 `<syncDir>/out`，可以指向挂载的 NAS；元数据始终在 `syncDir`。
+- 导出方仅在**所有其他已知设备**都确认后才删除自己的增量批次。
+- 被移除的设备会阻塞回收，用 `/sync forget <device>` 清理它的设备与回执记录。
+
+## 不包含
+
+- 项目文件同步（用 Git/iCloud/Syncthing）。
+- 附件（图片、上传文件）同步。
+- 会话删除、重命名传播。
+- 两台机器同时写同一会话时的自动合并。
+
+## 配置
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `syncDir` | iCloud `Harness/DshSync` | 共享文件夹；不存在时回退到 `~/DSH-Sync` |
+| `incrementsDir` | `<syncDir>/out` | 增量批次目录，可指向 NAS |
+| `workspaceRoot` | `~/Documents/deepseek-harness` | 自动创建的占位工作区根目录（DSH 默认工作区的父目录） |
+| `createMissingWorkspaces` | `true` | 缺少项目目录时是否自动创建占位目录 |
+| `deviceName` | 主机名 | 显示用设备名 |
+| `autoSyncMs` | `180000` | 定时同步间隔 |
+| `flushDebounceMs` | `15000` | 会话 flush 后的防抖 |
+| `deviceLeaseMs` | `604800000`（7 天） | 设备多久没同步算休眠（不等待其 ACK/封印，回来全量补齐）；`0` = 永不过期；创建者永远不因租约被跳过 |
+| `gc` | `true` | 是否回收已确认的增量 |
+| `enabled` | `true` | 关闭插件行为但保留入口 |
+
+## 验证记录
+
+- 在两台内存后端上跑通：双向增量、工作区路径映射、ACK 回收、冲突检测、符号链接式重指向（`test/harness.mjs`）。
+- 占位工作区：未映射工作区的会话导入时自动创建 `<workspaceRoot>/<标题>`，标题中的 `/` 等字符被清洗，`provisional` 标记在后续同步中保留；占位目录被删除后按原路径重建；`/sync relink` 自动移除空占位目录；`createMissingWorkspaces: false` 时回到待映射状态（`test/harness.mjs`）。
+- 在本机真实 DSH 上验证：48 个会话、70 个批次、约 18.9MB 增量完整落在 iCloud 的 `out/`（逐会话检查 seq 从 0 连续到 catalog 计数）；伪装对端批次导入后，会话日志落在本机预期的 cwd 目录，556 个事件完整，`working-directory/change` 的路径被重写；测试会话已清理。
+- 单设备无对端时也会完整导出；自定义 `incrementsDir` 的批次落在该目录（harness）。
+- `/sync verify` 在 harness 中核对双方 catalog 通过（一致 2，不同 0，缺失 0）。
+- 路由已注册：无 token 请求返回 403；客户端槽位 `session-sync-partial` 与 `session-sync-dialog` 已出现在实时页面中。图标的实际视觉、点击拦截和对话框未做浏览器自动化验证。
+- 客户端会收到 `api-session/added` 通知，正在运行的页面无需重启即可看到导入的会话。
+- 每个批次包含 `localEndSeq`（导出方该会话的完整末尾）。B 导入后 `localSeq < expectedSeq` 即标记为"未同步完"；`/sync` 会列出，catalog 提供跨重启的兜底比较。
+- Host 注册 `/plugins/session-sync/partials`（每个进程 token 经 `webserver/index-inject` 的结构化 `global`/`html` 行注入，桌面应用的启动载荷同样收到），客户端每 5 秒轮询；`sidebar.session.row.trailing` 显示警告图标，`sidebar.session.row.hover` 显示计数，`shell.overlay` 负责对话框。
+- 新会话按钮下方（滚动区外）的入口：客户端注册 `sidebar.session.action` HOC（`session-sync-dock`），把同步行排在 `children` 之后；`.newSessionRow` 位于 `.scrollRegion` 之前，所以不随下面的面板列表/工作区滚动。`GET /partials` 额外返回 `enabled`、`lastError`、`lastSyncAt` 供状态点使用，routes 测试覆盖这三个字段。实际侧栏布局、滚动行为和菜单锚定未做浏览器自动化验证。
+- 禁止打开：客户端同时用行点击捕获和 `uiWorkspace.openSession` 包装；已打开的会话由 Host `agent/pre-step` 拒绝模型步骤。
+- 单设备（无对端）也会把全部会话导出到 `incrementsDir`；双设备 ACK 后回收。`incrementsDir` 指向自定义目录时，批次文件落在该目录。
+- `/sync verify` 会读取双方 catalog，报告计数不一致或本机缺失的会话。
+- 工作区排除：harness 覆盖导出跳过与 outbox 清理、导入跳过且不 ACK、恢复后从头补齐、按名称/路径/本机 id 解析；`/sync` 文本标注“仅本机排除同步”，`workspaceSyncStates()` 返回 `excluded`。
+- 新设备加入：harness 覆盖 A、B 完成同步并回收 A 的批次后 C 才安装；A 因 `newPeers` + `gcRemoved` 从 seq 0 重发，C 完整导入 3 条事件；C 被记入 `knownPeers` 后下一轮导出恢复为 0 个会话。
+- 设备租约与显式创建者接管：harness 覆盖参与者 B 租约过期后 A 回收自己批次并把 B 从 knownPeers 去掉、B 续期回来触发 `forceFull` 后补齐；创建者 A 租约过期时 B 的 outbox 不被回收、owner 不变；`forgetDevice(A)` 后 B.sync 仍不自动接管；`becomeCreator()` 显式改 owner 并 `generation+1`；休眠参与者不再挡 `closeWorkspace`（无参与者 → 直接 closed）。路由覆盖 `action:'become-creator'` 与 tool `become_creator`。
+- 创建者与关闭同步：harness 覆盖 A 首次同步认领 lifecycle、B/C 不认领；B 关闭被拒绝；A 关闭进入 closing（本机保留工作区/会话，尚未清 outbox）；A「离线」期间 B 新增 1 条增量并在 closing 下导出、写 `meta/lifecycle-seals/<key>/<B>.json`（`{generation, sessions:{life-1:2}}`），B/C 的本地副本仍在；A 上线 sync 先导入 B 的增量，但 C 未封印时仍停在 closing；C 封印后 A 的下一轮才到 closed 且清空 outbox、删除 seals；之后 B/C 同步删除本地会话目录、注销工作区、清空 outbox、记录不再发布、状态显示为已移除；A 重开后 outbox 批次从 seq 0 且 `localEndSeq` 为完整计数（2）；B/C 随后按记忆路径重建工作区并完整导入；`generation` 递增（closing 2 → reopen 3）；closing 状态可 `reopen` 取消；`close(..., {force:true})` 跳过等待直接 closed 并让对端清理。路由测试覆盖 POST `action: close|reopen`、`closing` 状态（有 peer 映射时返回 `closing:true`）、`force:true` 强制封印、非法 action 400、初始 `owner/isOwner/closed/closing` 字段，以及 tool 的 close→closing→force→closed 路径；客户端关闭态徽标（琥珀色云朵+三点）与菜单「强制封印」项只做了语法检查，未做浏览器自动化验证；创建者云朵皇冠变体（四种状态）已用 qlmanage 渲染 SVG 预览确认。三端回收用例额外覆盖：排除状态发布、GC 跳过已排除对端、仍等待未排除对端确认、恢复后对端完整重发、被回收的历史重新补回，以及排除后 catalog 仍保留最后 seq（离线副本显示“未同步完”、本机排除后解除阻塞）。
+- 路由：`test/routes.mjs` 覆盖结构化注入行（global + meta）、重复 emit 去重、无 token 403、GET partials 返回工作区状态、POST 切换排除/恢复、405 与 400 分支，以及 `/sync exclude` 和 `session_sync.include` 的接线。
+- 插件页操作菜单：`test/routes.mjs` 覆盖 `/plugins/session-sync/ops` 的 `status`/`sync`/`verify`、无 token 403、GET 405 和非法 action 400；客户端在 `plugins.detail.actions` 注册「操作」按钮，在 `shell.overlay` 注册菜单与状态对话框。`verify` 的返回新增 `reports` 数组，供 UI 按语言渲染。实际视觉、菜单开合和剪贴板写入未做浏览器自动化验证。
+- 工作区右键菜单：已移除 `contextMenus.register({ target: 'workspace' })` 的排除/恢复/关闭/重开贡献；工作区级操作只保留云朵图标菜单和 `/sync`、`session_sync`。`contextMenus` 服务仍用于 `notify()` 通知。宿主右键菜单中不再出现本插件条目，未做浏览器自动化验证。
+- 浏览器实测（headless Chrome，令牌通过 CDP 注入）：无 meta 的页面能重新发现地址并轮询成功；伪造过期 token 时先 403、重新发现后再 200；云朵菜单的排除/恢复会发 POST、更新徽标并显示通知。
+- 桌面应用仍需重启一次才能拿到新的启动注入载荷；桌面窗口内的实际视觉未自动化验证。
+- 尚未在第二台真实 Mac 上验证：首次配对、iCloud 跨机同步延迟、真实工作区重指向。

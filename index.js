@@ -1,0 +1,410 @@
+/**
+ * Cross-machine session and workspace sync.
+ *
+ * Host half only: the shared folder carries session increments and workspace
+ * path mappings; this machine's project files never leave their local paths.
+ */
+import { randomUUID } from 'node:crypto'
+import { SyncEngine } from './lib/engine.js'
+
+export const inject = ['sessionPersistence']
+
+/**
+ * One token per Host process, shared by every mount of this plugin. A plugin
+ * reload therefore keeps the token a page already holds valid; only a Host
+ * restart changes it (and a restart also reloads the page).
+ */
+const TOKEN_SYMBOL = Symbol.for('@local/session-sync/token')
+function processToken() {
+  const existing = globalThis[TOKEN_SYMBOL]
+  if (typeof existing === 'string' && existing !== '') return existing
+  const created = randomUUID()
+  globalThis[TOKEN_SYMBOL] = created
+  return created
+}
+
+const SYNC_GLOBAL = '__DSH_SESSION_SYNC__'
+
+/**
+ * One row shape feeds both page renderers: the served index renders the row,
+ * and the Desktop shell ships the same rows over its boot payload. A raw
+ * `tapIndex` transform reaches only the served index, so the Desktop window —
+ * which loads its own static shell — would never learn the token.
+ */
+function syncInjectionRows(token, routePath, actionPath, opsPath) {
+  return [
+    { kind: 'global', name: SYNC_GLOBAL, value: { token, route: routePath, action: actionPath, ops: opsPath } },
+    {
+      kind: 'html',
+      placement: 'head',
+      html: `<meta name="dsh-session-sync-token" content="${token}">`
+        + `<meta name="dsh-session-sync-route" content="${routePath}">`
+        + `<meta name="dsh-session-sync-action" content="${actionPath}">`
+        + `<meta name="dsh-session-sync-ops" content="${opsPath}">`,
+    },
+  ]
+}
+
+export function apply(ctx, config) {
+  let logger
+  try {
+    logger = typeof ctx.logger === 'function' ? ctx.logger('session-sync') : undefined
+  } catch {
+    logger = undefined
+  }
+  const log = (level, ...args) => {
+    const method = logger !== undefined && typeof logger[level] === 'function'
+      ? logger[level].bind(logger)
+      : (typeof console[level] === 'function' ? console[level].bind(console) : console.log)
+    method('[session-sync]', ...args)
+  }
+
+  const engine = new SyncEngine({ ctx, config, log })
+  ctx.effect(() => () => engine.dispose())
+
+  const autoSyncMs = Number.isFinite(engine.config.autoSyncMs) && engine.config.autoSyncMs > 0
+    ? engine.config.autoSyncMs
+    : 180_000
+
+  const timer = setInterval(() => {
+    void engine.sync('interval').catch((error) => {
+      engine.lastError = error?.message ?? String(error)
+      log('warn', `interval sync failed: ${engine.lastError}`)
+    })
+  }, autoSyncMs)
+  if (typeof timer.unref === 'function') timer.unref()
+  ctx.effect(() => () => clearInterval(timer))
+
+  ctx.effect(() => ctx.on('session/flush', () => {
+    engine.scheduleFlushSync()
+  }))
+
+  const commands = engine.service('commands')
+  if (commands !== undefined && typeof commands.register === 'function') {
+    try {
+      ctx.effect(() => commands.register({
+        name: 'sync',
+        description: '跨终端同步：查看状态、立即同步、映射或重指向工作区、排除/关闭工作区同步、忘记设备',
+        input: {
+          hint: '[status|now|map <key> <path>|relink <key> <path>|exclude <工作区>|include <工作区>|close <工作区>|reopen <工作区>|forget <device>]',
+        },
+        handler: invocation => engine.executeCommand(invocation.rawInput),
+      }))
+    } catch (error) {
+      log('warn', `could not register /sync: ${error?.message ?? String(error)}`)
+    }
+  }
+
+  const tools = engine.service('tools')
+  if (tools !== undefined && typeof tools.register === 'function') {
+    try {
+      ctx.effect(() => tools.register({
+        name: 'session_sync',
+        description: 'Sync DSH sessions and workspace path mappings between machines through the configured shared folder.',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['status', 'sync', 'verify', 'map', 'relink', 'exclude', 'include', 'close', 'reopen', 'become_creator', 'forget'],
+              description: 'status: report; sync: run now; verify: compare event counts with peers; map: bind a workspace key to a local directory; relink: move a workspace mapping and re-point existing sessions; exclude/include: stop or resume syncing one workspace on this machine only (the exclusion is published so peers stop waiting for its ACK); close: creator-only, start a graceful close that drains peer pending increments before they delete their local copies (pass force:true to skip the drain); reopen: creator-only, re-open the set after a full upload; forget: drop a stale peer.',
+            },
+            key: { type: 'string', description: 'Workspace key for map/relink.' },
+            path: { type: 'string', description: 'Local directory for map/relink.' },
+            workspace: { type: 'string', description: 'Workspace key, title, path, or local workspace id for exclude/include/close/reopen/become_creator.' },
+            force: { type: 'boolean', description: 'For close: skip waiting for peers to return their pending increments (they will be lost). Default false.' },
+            device: { type: 'string', description: 'Device id or name for forget.' },
+          },
+          required: ['action'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: { type: 'object', properties: {}, additionalProperties: true },
+          render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+        },
+        async execute(args) {
+          const action = args?.action
+          if (action === 'status') return await engine.status()
+          if (action === 'verify') {
+            const result = await engine.verify()
+            return result
+          }
+          if (action === 'sync') {
+            const report = await engine.sync('tool')
+            return { report, status: await engine.status() }
+          }
+          if (action === 'map') {
+            if (typeof args?.key !== 'string' || typeof args?.path !== 'string') {
+              return { ok: false, text: 'map 需要 key 和 path' }
+            }
+            return await engine.mapWorkspace(args.key, args.path)
+          }
+          if (action === 'relink') {
+            if (typeof args?.key !== 'string' || typeof args?.path !== 'string') {
+              return { ok: false, text: 'relink 需要 key 和 path' }
+            }
+            return await engine.relinkWorkspace(args.key, args.path)
+          }
+          if (action === 'exclude' || action === 'include'
+            || action === 'close' || action === 'reopen' || action === 'become_creator') {
+            const workspaceRef = typeof args?.workspace === 'string' ? args.workspace : args?.key
+            if (typeof workspaceRef !== 'string' || workspaceRef.trim() === '') {
+              return { ok: false, text: `${action} 需要 workspace（工作区键、名称、路径或本机工作区 id）` }
+            }
+            const result = action === 'close'
+              ? await engine.closeWorkspace(workspaceRef, { force: args?.force === true })
+              : action === 'reopen'
+                ? await engine.reopenWorkspace(workspaceRef)
+                : action === 'become_creator'
+                  ? await engine.becomeCreator(workspaceRef)
+                  : await engine.setWorkspaceExcluded(workspaceRef, action === 'exclude')
+            if (!result.ok) return result
+            void engine.sync('tool').catch((error) => {
+              engine.lastError = error?.message ?? String(error)
+            })
+            return { ...result, status: await engine.status() }
+          }
+          if (action === 'forget') {
+            if (typeof args?.device !== 'string') return { ok: false, text: 'forget 需要 device' }
+            return await engine.forgetDevice(args.device)
+          }
+          return { ok: false, text: `未知 action：${String(action)}` }
+        },
+      }))
+    } catch (error) {
+      log('warn', `could not register session_sync: ${error?.message ?? String(error)}`)
+    }
+  }
+
+  const installStatusRoute = (webCtx) => {
+    const webServer = webCtx.webServer
+    if (webServer === undefined
+      || typeof webServer.register !== 'function') return
+    const token = processToken()
+    const routePath = '/plugins/session-sync/partials'
+    const actionPath = '/plugins/session-sync/workspaces'
+    const opsPath = '/plugins/session-sync/ops'
+    const json = (value, status = 200) => new Response(JSON.stringify(value), {
+      status,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+    })
+    const authorized = request => request.headers.get('x-session-sync-token') === token
+    const reply = (res, status, value) => {
+      if (res.writableEnded) return
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      })
+      res.end(JSON.stringify(value))
+    }
+    const tokenMatches = (req) => {
+      const supplied = req.headers['x-session-sync-token']
+      return (Array.isArray(supplied) ? supplied[0] : supplied) === token
+    }
+    /**
+     * Read one bounded JSON body. The result is either `{ value }` or
+     * `{ status, text }` for a reply the caller sends unchanged.
+     */
+    const readJsonBody = async (req) => {
+      const chunks = []
+      let size = 0
+      try {
+        for await (const chunk of req) {
+          size += chunk.length
+          if (size > 64 * 1024) {
+            req.resume()
+            return { status: 413, text: '请求体过大' }
+          }
+          chunks.push(chunk)
+        }
+      } catch {
+        return { status: 400, text: '无法读取请求体' }
+      }
+      try {
+        return { value: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }
+      } catch {
+        return { status: 400, text: '请求体不是有效的 JSON' }
+      }
+    }
+    try {
+      if (typeof webCtx.on === 'function') {
+        webCtx.effect(() => webCtx.on('webserver/index-inject', (table) => {
+          // A listener from an earlier mount (before its disposer ran) must
+          // not leave a second, stale token in the table.
+          for (let index = table.length - 1; index >= 0; index -= 1) {
+            const row = table[index]
+            if ((row?.kind === 'global' && row.name === SYNC_GLOBAL)
+              || (row?.kind === 'html' && typeof row.html === 'string'
+                && row.html.includes('dsh-session-sync-token'))) {
+              table.splice(index, 1)
+            }
+          }
+          table.push(...syncInjectionRows(token, routePath, actionPath, opsPath))
+        }), 'session-sync: index injection')
+      }
+      webCtx.effect(() => webServer.register({
+        kind: 'exact',
+        path: routePath,
+        resource: async (request) => {
+          if (!authorized(request)) return json({ error: 'forbidden' }, 403)
+          try {
+            // Sequential: both calls prepare engine state, and the first one
+            // establishes the state file for the second.
+            const partials = await engine.computePartialSessions()
+            const workspaces = await engine.workspaceSyncStates()
+            // The sidebar footer entry needs a health summary from the same
+            // poll: whether sync is on, the last error, and the last pass.
+            return json({
+              v: 1,
+              updatedAt: Date.now(),
+              enabled: engine.config.enabled !== false,
+              lastError: engine.lastError ?? null,
+              lastSyncAt: Number.isFinite(engine.lastSyncAt) && engine.lastSyncAt > 0
+                ? new Date(engine.lastSyncAt).toISOString()
+                : null,
+              partials,
+              workspaces,
+            })
+          } catch (error) {
+            return json({ error: error?.message ?? String(error) }, 500)
+          }
+        },
+      }), 'session-sync: status route')
+      webCtx.effect(() => webServer.register({
+        kind: 'exact',
+        path: actionPath,
+        // Resource routes answer GET/HEAD only; the toggle needs a raw handler
+        // so it can read a POST body and write its own response.
+        handler: async (req, res) => {
+          if (!tokenMatches(req)) {
+            reply(res, 403, { error: 'forbidden' })
+            return
+          }
+          if (req.method !== 'POST') {
+            reply(res, 405, { error: 'method not allowed' })
+            return
+          }
+          const body = await readJsonBody(req)
+          if (body.status !== undefined) {
+            reply(res, body.status, { ok: false, text: body.text })
+            return
+          }
+          const payload = body.value
+          const workspaceRef = typeof payload?.workspaceId === 'string'
+            ? payload.workspaceId
+            : payload?.workspace
+          if (typeof workspaceRef !== 'string' || workspaceRef.trim() === '') {
+            reply(res, 400, { ok: false, text: '缺少 workspaceId' })
+            return
+          }
+          const action = typeof payload?.action === 'string' && payload.action !== ''
+            ? payload.action
+            : (payload?.excluded === true ? 'exclude' : 'include')
+          if (!['exclude', 'include', 'close', 'reopen', 'become-creator'].includes(action)) {
+            reply(res, 400, { ok: false, text: `未知操作：${action}` })
+            return
+          }
+          try {
+            const result = action === 'close'
+              ? await engine.closeWorkspace(workspaceRef, { force: payload?.force === true })
+              : action === 'reopen'
+                ? await engine.reopenWorkspace(workspaceRef)
+                : action === 'become-creator'
+                  ? await engine.becomeCreator(workspaceRef)
+                  : await engine.setWorkspaceExcluded(workspaceRef, action === 'exclude')
+            if (result.ok) {
+              // The action answers first; the follow-up sync runs in the background.
+              void engine.sync('workspace-toggle').catch((error) => {
+                engine.lastError = error?.message ?? String(error)
+                log('warn', `workspace toggle sync failed: ${engine.lastError}`)
+              })
+            }
+            reply(res, 200, { ...result, workspaces: await engine.workspaceSyncStates() })
+          } catch (error) {
+            reply(res, 500, { ok: false, text: error?.message ?? String(error) })
+          }
+        },
+      }), 'session-sync: workspace action route')
+      webCtx.effect(() => webServer.register({
+        kind: 'exact',
+        path: opsPath,
+        // The plugin page's action menu runs whole-plugin operations: read the
+        // current status, sync now, or compare session counts with every peer.
+        handler: async (req, res) => {
+          if (!tokenMatches(req)) {
+            reply(res, 403, { error: 'forbidden' })
+            return
+          }
+          if (req.method !== 'POST') {
+            reply(res, 405, { error: 'method not allowed' })
+            return
+          }
+          const body = await readJsonBody(req)
+          if (body.status !== undefined) {
+            reply(res, body.status, { ok: false, text: body.text })
+            return
+          }
+          const action = body.value?.action
+          try {
+            if (action === 'status') {
+              reply(res, 200, { ok: true, status: await engine.status() })
+              return
+            }
+            if (action === 'verify') {
+              const verified = await engine.verify()
+              reply(res, 200, { ...verified, status: await engine.status() })
+              return
+            }
+            if (action === 'sync') {
+              const report = await engine.sync('ui')
+              reply(res, 200, {
+                ok: true,
+                skipped: report?.skipped ?? null,
+                report,
+                status: await engine.status(),
+              })
+              return
+            }
+            reply(res, 400, { ok: false, text: `未知操作：${String(action)}` })
+          } catch (error) {
+            reply(res, 500, { ok: false, text: error?.message ?? String(error) })
+          }
+        },
+      }), 'session-sync: plugin operations route')
+      engine.lastError = null
+    } catch (error) {
+      log('warn', `could not register the status route: ${error?.message ?? String(error)}`)
+    }
+  }
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], (webCtx) => {
+      installStatusRoute(webCtx)
+    })
+  } else {
+    installStatusRoute({
+      webServer: engine.service('webServer'),
+      effect: ctx.effect.bind(ctx),
+      on: ctx.on.bind(ctx),
+    })
+  }
+
+  // `agent/pre-step` is a waterfall: a listener must return its decision or the
+  // result of `next()`. Returning undefined ends the chain with no decision and
+  // makes the agent loop read `.kind` from undefined, failing every turn.
+  ctx.effect(() => ctx.on('agent/pre-step', (payload, next) => {
+    if (engine.config.enabled === false) return next()
+    const sessionId = payload?.agent?.session?.id ?? payload?.agent?.id
+    if (!engine.isPartial(sessionId)) return next()
+    log('warn', `blocked a step on ${sessionId}: its remaining events have not synced yet`)
+    return Promise.resolve({ kind: 'reject' })
+  }))
+
+  void engine.init().then(() => {
+    log('info', `ready: ${engine.syncDir}`)
+    return engine.sync('startup')
+  }).catch((error) => {
+    engine.lastError = error?.message ?? String(error)
+    log('warn', `startup failed: ${engine.lastError}`)
+  })
+}

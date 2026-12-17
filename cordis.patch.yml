@@ -1,0 +1,3 @@
+- insert:
+    - id: session-sync
+      name: '@local/session-sync'

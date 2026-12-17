@@ -1,0 +1,50 @@
+{
+  "name": "@local/session-sync",
+  "version": "0.15.0",
+  "private": true,
+  "type": "module",
+  "description": "Sync sessions and workspace paths between machines through a shared folder.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-context-menu"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node test/harness.mjs && node test/pre-step.mjs && node test/routes.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "session-sync",
+    "cross-device"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MagicInstall/dsh-session-sync.git"
+  }
+}
