@@ -66,7 +66,7 @@ export function apply(ctx, config) {
     method('[session-sync]', ...args)
   }
 
-  const engine = new SyncEngine({ ctx, config, log })
+  const engine = new SyncEngine({ ctx, config, log, pluginVersion: PACKAGE_META.version })
   ctx.effect(() => () => engine.dispose())
 
   const updater = new UpdateManager({
@@ -276,12 +276,14 @@ export function apply(ctx, config) {
             const partials = await engine.computePartialSessions()
             const workspaces = await engine.workspaceSyncStates()
             const update = await updater.status()
+            const compatibility = await engine.compatibilityReport()
             // The sidebar footer entry needs a health summary from the same
             // poll: whether sync is on, the last error, and the last pass.
             return json({
               v: 1,
               updatedAt: Date.now(),
               enabled: engine.config.enabled !== false,
+              pluginVersion: engine.pluginVersion,
               lastError: engine.lastError ?? null,
               lastSyncAt: Number.isFinite(engine.lastSyncAt) && engine.lastSyncAt > 0
                 ? new Date(engine.lastSyncAt).toISOString()
@@ -289,6 +291,7 @@ export function apply(ctx, config) {
               partials,
               workspaces,
               update,
+              compatibility,
             })
           } catch (error) {
             return json({ error: error?.message ?? String(error) }, 500)

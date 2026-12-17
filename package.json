@@ -1,6 +1,6 @@
 {
   "name": "@local/session-sync",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "private": true,
   "type": "module",
   "description": "Sync sessions and workspace paths between machines through a shared folder.",
@@ -34,7 +34,7 @@
     }
   },
   "scripts": {
-    "test": "node test/harness.mjs && node test/pre-step.mjs && node test/routes.mjs && node test/updater.mjs"
+    "test": "node test/harness.mjs && node test/pre-step.mjs && node test/routes.mjs && node test/updater.mjs && node test/version-gate.mjs"
   },
   "keywords": [
     "dsh",

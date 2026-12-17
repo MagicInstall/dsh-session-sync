@@ -16,7 +16,8 @@
 - 每个增量批次都会带上导出方当时的"完整末尾 seq"；B 导入后如果本地还差一截，会在 `/sync` 里标出"未同步完"，不会把半截会话当成完整的。
 - 会话列表里会给这些会话加一个警告图标，悬停显示"本地 X 条 / 对端 Y 条"；点击不会打开，而是弹出说明。
 - 新会话按钮下方显示「同步」入口（在侧栏滚动区域之外，不随下面的插件、工作区列表滚动），点开后可直接操作；插件详情页标题栏右侧也有同样的「操作」菜单。两者都提供立即同步、查看同步状态、核对对端计数、复制共享目录路径。
-- **自动更新**：启动后（从未检查过时约 20 秒后）以及此后按 `updateCheckMs`（默认 6 小时）检查 GitHub Releases。发现新版本会自动下载 `dsh-session-sync-<版本>.zip`、校验 SHA-256 和包内文件后替换插件文件；DSH 开启了热重载时立即重新加载生效，没有热重载时提示重启。也可以在「操作」菜单里点「检查更新」，或用 `/sync update`。
+- **自动更新**：启动后（从未检查过时约 20 秒后）以及此后按 `updateCheckMs`（默认 24 小时）检查 GitHub Releases。发现新版本会自动下载 `dsh-session-sync-<版本>.zip`、校验 SHA-256 和包内文件后替换插件文件；DSH 开启了热重载时立即重新加载生效，没有热重载时提示重启。同步时发现活跃对端插件版本比自己新，会立即触发一次检查，不用等轮询。也可以在「操作」菜单里点「检查更新」，或用 `/sync update`。
+- **版本一致门禁**：设备信息、批次和共享元数据都带 `pluginVersion`。只要活跃对端版本与本机不同，就暂停所有共享数据的导入、导出、确认、回收和元数据修改；版本较旧的一方会立即检查更新。详见「版本一致门禁」。
 - 增量目录可以单独配置到另一块存储（例如挂载到本机的 NAS），元数据仍留在 iCloud。
 - 项目文件（代码、文档）仍由 Git、iCloud 或其他工具管理。
 
@@ -160,7 +161,7 @@ Agent 也可以调用 `session_sync` 工具执行同样的操作。
         deviceLeaseMs: 604800000               # 可选，设备租约（默认 7 天）；0 表示永不过期休眠
         gc: true                               # 可选，回收已确认的增量
         autoUpdate: true                       # 可选，定时检查并安装新版本（默认开启）
-        updateCheckMs: 21600000                # 可选，自动检查间隔（默认 6 小时；0 关闭后台检查）
+        updateCheckMs: 86400000                # 可选，自动检查间隔（默认 24 小时；0 关闭后台检查）
         updateUrl: https://api.github.com/repos/MagicInstall/dsh-session-sync/releases/latest  # 可选，发布源
         enabled: true                          # 可选，关闭同步但保留插件
 ```
@@ -181,7 +182,7 @@ Agent 也可以调用 `session_sync` 工具执行同样的操作。
 
 自动更新从 **0.16.0** 开始提供；0.15.0 及更早版本还没有更新器，需要手动安装一次 0.16.1 或更高版本。0.16.1 修复了由 HMR 重载触发的更新检查无法自己重载的问题（会报 `HMR transactions cannot be nested`，之前遇到时只显示“已安装，重启 DSH 后生效”）。它只更新**插件自身的代码**（当前安装目录里的 `package.json`、`index.js`、`client.js`、`lib/`、`locale/`、`docs/`、`README.md`、`icon.svg` 等发布包文件），不会改动会话、同步目录或项目文件。
 
-1. 本机从未检查过更新时，插件在启动约 20 秒后检查一次；之后按 `updateCheckMs`（默认 6 小时）检查 `updateUrl`。上次检查时间保存在本机状态里，重启不会让检查变频繁。`autoUpdate: false` 或 `updateCheckMs: 0` 关闭后台检查（仍可手动检查）。
+1. 本机从未检查过更新时，插件在启动约 20 秒后检查一次；之后按 `updateCheckMs`（默认 24 小时）检查 `updateUrl`。上次检查时间保存在本机状态里，重启不会让检查变频繁。同步时如果发现活跃对端的 `pluginVersion` 比自己新，会立即触发一次更新检查（同一版本 30 分钟内只触发一次），不再等 24 小时。`autoUpdate: false` 或 `updateCheckMs: 0` 关闭后台检查（仍可手动检查）；`autoUpdate: false` 时对端版本更新只会提示，不会自动安装。
 2. 只接受版本号比当前 `package.json` 新的正式版本（`tag_name` 形如 `vX.Y.Z`，忽略 draft 和 prerelease）。发布中的 `dsh-session-sync-<版本>.zip`（或唯一的 zip 资源）先按 GitHub 给出的 `digest` 做 SHA-256 校验，再检查包名、版本、`package.json`、`index.js`、`client.js`，以及 zip 内没有绝对路径、`..`、符号链接、隐藏文件或 `test/`、`node_modules/` 目录。
 3. 校验通过后，插件把当前安装目录完整复制到同级临时目录，覆盖发布包文件，再交换目录；`.git`、`test/` 等不属于发布包的文件会保留。交换失败会把原目录恢复，不会留下半个版本。
 4. 安装完成后，如果 DSH 提供热重载（`hmr` 服务，桌面版默认开启），插件会请求它重新加载 Host 和 Client 代码，新版本立即生效，通常不需要重启 DSH。热重载不可用或失败时，更新已经装好，状态会显示“已安装 vX，重启 DSH 后生效”；重启后自动生效。等待重启期间重复检查不会反复下载同一版本。
@@ -195,6 +196,17 @@ Agent 也可以调用 `session_sync` 工具执行同样的操作。
 - 默认发布源是 [GitHub Releases](https://github.com/MagicInstall/dsh-session-sync/releases/latest)。需要镜像或私有发布源时可改 `updateUrl`，返回值应与 GitHub Release JSON 同形；其中更新包的下载地址必须是 http(s) URL。GitHub API 访问不了时只会显示检查失败，不影响同步；可以关闭自动更新或配置可访问的发布源。
 
 自动更新状态保存在 `<stateDir>/update.json`（默认 `~/.dsh/session-sync/update.json`），只在本机，不随同步目录分享。自动更新不会重启 DSH 进程；不能热重载时仍需要你手动重启。
+
+## 版本一致门禁
+
+从 0.17.0 起，不同版本的插件不允许同时读写共享目录。这里只用一个字段 `pluginVersion`（就是插件 `package.json` 的 `version`），没有单独的协议版本或 capability 标记。
+
+- 每台设备在 `meta/devices/<id>.json` 里写自己的 `pluginVersion`。`runSync()` 和 `init()` 在 `touchDevice()` 之后、任何数据操作之前调用 `versionGate()`：只要有一个**活跃对端**（未休眠）的版本与本机不同，本轮就暂停——不导入、不导出、不写 ACK、不回收、不改工作区/lifecycle；只更新设备心跳，让对方能看到自己的版本。
+- 对端版本比自己新：若自动更新开启，立即调用一次 `updater.check({ install: true, reason: 'peer' })`，同一目标版本有 30 分钟冷却；对端比自己旧则等待对方看到你的版本后更新。`autoUpdate: false` 或 `updateCheckMs: 0` 时只显示状态，不自动安装。更新完成、插件重载后下一轮版本一致自动恢复。
+- 用户触发的 `exclude`、`close`、`reopen`、`become creator`、`map`、`relink` 等会写共享元数据的操作也走同一个门禁，被暂停时返回 `ok: false` 和原因。`/sync verify` 等只读查询仍可用。
+- 批次 meta、`catalog`、`workspaces`、`exclusions`、`lifecycle`、`lifecycle-seals`、`acks`、`conflicts` 都写入当前设备的 `pluginVersion`。读取时 `pluginVersion` 比本机新或不是合法 semver → 不解析、不 ACK、不删除；`meta/` 下（`devices` 除外）的 JSON 会在每轮正式开始前预检，发现更新版本写入的文档就整轮暂停并触发更新检查。批次在导入时逐条检查，遇到更新版本写入的批次会中止这一轮，不写 ACK、不导出。
+- 没有 `pluginVersion` 的旧文档按旧数据接受（向后兼容），版本比本机旧的数据也接受：新版本必须能读旧格式。只处理 `meta/devices` 中声明了**同版本**的设备的 `out/` 目录；没有设备记录或版本不同的目录会被 `scanRemote()` 跳过，避免 iCloud 先送到新版本增量、后到设备记录时用旧代码误读。
+- 休眠设备不参与版本门禁（沿用现有租约规则）；它醒来后先刷新设备记录，版本不同就会进入上面的暂停逻辑。`pluginVersion` 只在兼容判断中使用，semver 的大小只用来决定谁去触发更新检查。
 
 ## 限制
 

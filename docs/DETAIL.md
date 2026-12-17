@@ -190,9 +190,22 @@
 | `deviceLeaseMs` | `604800000`（7 天） | 设备多久没同步算休眠（不等待其 ACK/封印，回来全量补齐）；`0` = 永不过期；创建者永远不因租约被跳过 |
 | `gc` | `true` | 是否回收已确认的增量 |
 | `autoUpdate` | `true` | 是否定时检查并安装插件新版本 |
-| `updateCheckMs` | `21600000`（6 小时） | 自动检查间隔；`0` 关闭后台检查（仍可手动检查） |
+| `updateCheckMs` | `86400000`（24 小时） | 自动检查间隔；`0` 关闭后台检查（仍可手动检查） |
 | `updateUrl` | GitHub Releases 的 `releases/latest` | 更新源，返回 GitHub Release JSON；可指向镜像 |
 | `enabled` | `true` | 关闭插件行为但保留入口 |
+
+## pluginVersion 版本一致门禁
+
+只有一个版本字段 `pluginVersion`（`package.json` 的 `version`，由 `index.js` 传给 `SyncEngine` 构造函数；测试直接构造时可用构造参数或 `config.pluginVersion` 覆盖，默认 `0.0.0`）。没有 `protocolVersion`、capabilities，也不把版本只放在创建者记录里。
+
+- **设备握手**：`touchDevice()` 在 `meta/devices/<id>.json` 写 `pluginVersion`；`remoteDevices()` 把它读进 peer。`compatibilityReport()` 对比**未休眠的活跃对端**，返回 `{ ok, localVersion, peers: [{ id, name, pluginVersion, status: 'newer' | 'older' | 'unknown' }] }`。`status()` 的 `compatibility` 与 `pluginVersion`、每个 peer 的 `pluginVersion` 都对外可见，`/partials` 也带 `compatibility`。
+- **门禁**：`versionGate()` 位于 `init()`/`runSync()` 的 `touchDevice()` 之后、其他数据操作之前。只要 `compatibility.ok === false`，本轮立即返回（不含 import/export/ACK/GC；`init` 也不再刷新 workspace/lifecycle），只保留已写出的心率；`lastError` 写入可读的中文原因，旧错误不会被误清。`mutationCompatibilityBlock()` 在 `setWorkspaceExcluded`、`closeWorkspace`、`reopenWorkspace`、`becomeCreator`、`mapWorkspace`、`relinkWorkspace` 开头复用同一门禁，返回 `{ ok:false, code:'plugin-version-mismatch', text }`；只读的 `verify/status` 不受限。
+- **对端触发更新**：门禁发现 `newer` 对端时 `requestUpdateForVersion()` 直接调用 `this.updater.check({ install: true, reason: 'peer' })`，不必等 24 小时定时检查。仅当 `updater.autoUpdate === true`；`peerUpdateHint` 记住目标版本与时间，同一版本 30 分钟内不重复触发（版本再升会立即再试）。下载、SHA-256、安装、HMR 仍走 updater，对端版本号只当提示。对端较旧时它自己会看到本机版本并触发检查；本机只等待。`compatibilityMessage()` 在有更新时渲染“正在检查更新/可 /sync update”，自动更新关闭时只提示手动更新。
+- **预检**：`versionGate()` 在握手通过后调用 `findNewerSharedDocuments()`，递归读取 `meta/` 下（`devices/` 除外）的 `*.json`，`documentVersionIssue()` 判定：缺 `pluginVersion` = 旧文档（允许）；可解析且 `<=` 本机 = 允许；`>` 本机或非法 semver = 命中。命中后不进入数据操作，写 `lastError`、按最高版本触发 updater，并返回 `{ skipped:'newer-plugin-data' }`。
+- **读取检查**：`remoteWorkspaces`/`remoteExclusions`/`readLifecycle`/`refreshLifecycleIndex`/`readSeal`/`closingParticipantIds`/`computePartialSessions`/`verify` 读到 `documentVersionIssue(document) !== undefined` 的文档就跳过；`collectGarbage()` 对这类 ack 当空 ack（因此不会回收）。`readBatch()` 在校验 meta 后抛 `NewerPluginDataError`；`importSessions` 遇到时不吞掉（其它普通导入错误仍然仅记 `lastImportError` 并跳过该会话），`runSync` 捕获后返回 `{ skipped:'newer-plugin-data', error }`，不进入导出/GC。`NewerPluginDataError` 带 `code: 'NEWER_PLUGIN_DATA'` 和 `dataVersion`。
+- **只认同版本设备的数据**：`scanRemote()` 先由 `remoteDevices()` 得到 `pluginVersion === this.pluginVersion` 的 peer，构造 `safeSegment(peer.id)` 集合；没有设备记录或版本不同的 `out/<device>/` 整个跳过，避免 iCloud 先同步到批次、后同步到设备记录的乱序场景。这份过滤也意味着历史测试里只放批次不放 device 记录的做法要补 device 文件（`test/harness.mjs` 的 partial 夹具已补）。
+- **写入标记**：`touchDevice`、`writeWorkspaceFile`、`writeExclusions`、`writeLifecycle`、`writeSeal`、`writeConflict`、`writeAcks`、`writeCatalog` 和每次 `exportSessions()` 的 batch meta 都写 `pluginVersion: this.pluginVersion`；旧的 `v`（FORMAT_VERSION / LIFECYCLE_VERSION）保留，不做语义变更。旧版本文档没有 `pluginVersion` 仍可读；新版本必须保持能读旧数据（本字段用于“旧代码拒绝未来数据”，不是要求版本号严格相等地读历史）。
+- **休眠**：`compatibilityReport` 跳过 `isDeviceDormant()` 的 peer，沿用租约规则避免沉睡设备永久阻塞；它醒来刷新设备记录后若版本不同才进入门禁。预检 `meta/` 时未区分休眠，因此休眠设备留下更新版本元数据仍会触发暂停（安全侧）。
 
 ## 自动更新
 
@@ -201,6 +214,7 @@
 ### 触发与状态
 
 - `start()` 后 `rearm()` 按 `lastCheckedAt + updateCheckMs` 设下一次定时器；从未检查过时延迟 `min(updateCheckMs, 20 秒)`。定时器 `unref()`，`dispose()` 清掉；每轮 `check()` 结束都会 `rearm()`，手动检查也会顺延下一次自动检查。`autoUpdate === false` 或 `updateCheckMs <= 0` 不建定时器，但手动入口仍可用。
+- 自动检查默认间隔已降为 24 小时（`DEFAULT_UPDATE_CHECK_MS`），因为活跃对端出现更高 `pluginVersion` 时会由 `engine.requestUpdateForVersion()` 立即触发；同一目标版本 30 分钟冷却。没有对端时仍靠这个低频兜底和手动入口发现新版本。
 - 手动入口：`/sync update`（默认安装）、`/sync update check`（只检查）、`session_sync` 工具的 `action: 'update'`、`POST /plugins/session-sync/ops { action: 'update' }`、插件操作菜单的「检查更新」，以及同步状态对话框底部的「检查更新」按钮。「更新到 vX」/「已安装 vX，重启生效」等标签来自 `/partials` 的 `update` 状态。
 - `check()` 用 `this.running` 共享同一趟检查：自动、命令、工具、路由同时触发不会并行下载或交换目录两次。
 - 状态文件是 `<stateDir>/update.json`（默认 `~/.dsh/session-sync/update.json`，v1），字段包括 `lastCheckedAt`、`lastError`、`latestVersion/latestTag`、`releaseName/releaseUrl/publishedAt/notes`、`installedVersion/installedAt/updatedFrom`、`installedFiles`（上一版发布包清单，用于清掉新版本不再包含的发布文件）、`restartRequired`、`reloadError`、`lastReloadAt`。构造时加载：如果 `installedVersion === currentVersion`，说明当前运行的已经是新代码，清掉 `restartRequired`。状态只在 Host 侧，不进 `syncDir`。
@@ -247,3 +261,4 @@
 - 桌面应用仍需重启一次才能拿到新的启动注入载荷；桌面窗口内的实际视觉未自动化验证。
 - 尚未在第二台真实 Mac 上验证：首次配对、iCloud 跨机同步延迟、真实工作区重指向。
 - 自动更新：`test/updater.mjs` 离线覆盖 semver 比较、zip 路径穿越/隐藏目录/test 目录/符号链接/重复条目/损坏 zip 拒绝、包名和版本校验、正常安装并保留 `.git`/`test/`、连续升级时删除上一版多余文件、SHA-256 不符和 HTTP 403 时保持原安装并记录错误、无 HMR 时 `installed + alreadyInstalled` 不重复下载、重启后清除 `restartRequired`、HMR 抛错/警告时的状态，以及自动定时器触发和 dispose 停止。`test/routes.mjs` 覆盖 `/partials` 带 `update`、`POST /ops {action:'update'}` 对不可达更新源返回失败并写入 `update.lastError`。真实运行验证：用本地 HTTP 发布源（非 GitHub）在运行中的 DSH 上从 0.16.0 升级到 0.16.1 时，发现由 profile 重载事务内的定时器触发检查会得到 `HMR transactions cannot be nested`（安装成功但停在 restartRequired）；修复后再次以同样方式从 0.16.1 升级到 0.16.2，自动下载、校验、交换目录、`hmr.reconcileProfile()` 重载和状态（`restartRequired: false`、`lastReloadAt` 有值）全部在约 0.75 秒内完成。真实 GitHub 发布源已确认自动检查能读到 latest 元数据；发布后的完整替换流程使用同一 GitHub Release JSON/zip 格式，由本地发布源测试覆盖。
+- pluginVersion 版本门禁：`test/version-gate.mjs` 覆盖设备记录带版本、1.0.0 对 1.1.0 双向暂停（旧侧触发 `updater.check({install:true,reason:'peer'})`，新侧不重复更新、同版本 30 分钟冷却、关闭自动更新时不调用）、门禁期间不写 catalog/ACK、exclude 等写操作返回 `plugin-version-mismatch`、升级到同版本后恢复并清掉错误、更新版本元数据预检和更新版本批次拒绝（不 ACK、不删除 batch、整轮不导出）、缺字段/更旧数据仍可读、非法版本识别。`test/harness.mjs` 的 partial 夹具补了带 `pluginVersion` 的 device 记录，因为 `scanRemote()` 现在只接受同版本设备；`test/routes.mjs` 的 peer-1 device/catalog 夹具写当前 `package.json` 版本。`status()` 新增 `pluginVersion`、`compatibility` 和 peer.pluginVersion，`/partials` 新增 `compatibility`。

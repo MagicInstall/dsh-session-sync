@@ -351,6 +351,16 @@ console.log('workspace migration rebind ok', keyM1, '->', keyM2)
 // Partial producer: batch advertises localEndSeq 5 but only 3 events arrived.
 const partialId = 'session-partial-test'
 const partialDir = path.join(shared, 'out', 'dev_peerpart', safeSegment(partialId))
+await writeFileAtomic(
+  path.join(shared, 'meta', 'devices', 'dev_peerpart.json'),
+  `${JSON.stringify({
+    v: 1,
+    id: 'dev_peerpart',
+    name: 'Peer Part',
+    lastSeenAt: new Date().toISOString(),
+    pluginVersion: '0.0.0',
+  }, null, 2)}\n`,
+)
 const partialBase = {
   kind: 'batch',
   v: 1,

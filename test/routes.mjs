@@ -12,6 +12,9 @@ import { Readable } from 'node:stream'
 import { apply } from '../index.js'
 
 const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-sync-routes-'))
+const pluginVersion = JSON.parse(
+  await fsp.readFile(new URL('../package.json', import.meta.url), 'utf8'),
+).version
 const workspaceDir = path.join(root, 'ws-a')
 await fsp.mkdir(workspaceDir, { recursive: true })
 
@@ -175,6 +178,9 @@ assert.equal(firstBody.enabled, true)
 assert.equal(firstBody.lastError, null)
 assert.equal(typeof firstBody.update?.currentVersion, 'string')
 assert.equal(firstBody.update.autoUpdate, false)
+assert.equal(firstBody.compatibility.ok, true)
+assert.equal(firstBody.compatibility.localVersion, pluginVersion)
+assert.equal(firstBody.pluginVersion, pluginVersion)
 assert.ok(firstBody.lastSyncAt === null || typeof firstBody.lastSyncAt === 'string')
 const initial = firstBody.workspaces.find(item => item.workspaceId === 'ws-local-1')
 assert.ok(initial !== undefined)
@@ -269,9 +275,10 @@ await fsp.mkdir(path.join(sharedMeta, 'devices'), { recursive: true })
 await fsp.mkdir(path.join(sharedMeta, 'catalog'), { recursive: true })
 await fsp.writeFile(path.join(sharedMeta, 'devices', 'peer-1.json'), JSON.stringify({
   id: 'peer-1', name: 'Peer One', lastSeenAt: new Date().toISOString(),
+  pluginVersion,
 }))
 await fsp.writeFile(path.join(sharedMeta, 'catalog', 'peer-1.json'), JSON.stringify({
-  v: 1, deviceId: 'peer-1', sessions: { 'sess-missing': { seq: 3 } },
+  v: 1, pluginVersion, deviceId: 'peer-1', sessions: { 'sess-missing': { seq: 3 } },
 }))
 const mismatch = await postOps({ body: { action: 'verify' } })
 assert.equal(mismatch.status, 200)
