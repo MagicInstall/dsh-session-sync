@@ -92,6 +92,7 @@ const ctx = {
 }
 
 apply(ctx, {
+  defaultWorkspaceClosed: false,
   syncDir: path.join(root, 'shared'),
   incrementsDir: path.join(root, 'out'),
   stateDir: path.join(root, 'state'),

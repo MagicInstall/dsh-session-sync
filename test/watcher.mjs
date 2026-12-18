@@ -118,7 +118,7 @@ console.log('debounce and trailing trigger ok')
 /* sync() called while a pass is running queues exactly one fresh pass     */
 const queueEngine = new SyncEngine({
   ctx: { get: () => undefined },
-  config: {
+  config: { defaultWorkspaceClosed: false,
     enabled: true,
     stateDir: path.join(root, 'queue-state'),
     syncDir: path.join(root, 'queue-shared'),

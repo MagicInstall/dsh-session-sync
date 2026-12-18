@@ -36,7 +36,7 @@ function makeCtx() {
 function makeEngine(name, version, shared, updater) {
   const engine = new SyncEngine({
     ctx: makeCtx(),
-    config: { stateDir: path.join(root, `state-${name}`), syncDir: shared, deviceName: name },
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, `state-${name}`), syncDir: shared, deviceName: name },
     log: () => {},
     pluginVersion: version,
   })

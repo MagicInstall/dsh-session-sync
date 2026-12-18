@@ -30,7 +30,9 @@
 - 若该键尚未映射，或映射的只是可重建的占位目录，插件在 `workspaceRoot`（默认 `~/Documents/deepseek-harness`）下按工作区标题创建目录，注册为本机工作区并标记 `provisional`，然后导入会话；
 - 只有关闭 `createMissingWorkspaces` 或目录创建失败时，会话才保持待处理，`/sync` 会列出键和远端路径，用 `/sync map <key> <path>` 指定本机目录。
 
-工作区键的绑定顺序：本机已有同路径工作区 → 直接绑定；本机存在唯一同名工作区 → 绑定；远端路径在本机存在 → 自动注册并绑定；否则创建占位目录并绑定。
+工作区键的绑定顺序：本机已有同路径工作区 → 直接绑定；默认配置（`defaultWorkspaceClosed: true`）下本机同名不同路径的工作区**不再**自动绑定，只有同路径才绑定；`defaultWorkspaceClosed: false` 时恢复“本机存在唯一同名工作区 → 绑定”的旧规则。远端路径在本机存在 → 自动注册并绑定；否则创建占位目录并绑定。
+
+1.0.1 起，`claimLifecycle()` 在首次为一个新 key 建立 lifecycle 时默认发布 `state:'closed'`（`defaultWorkspaceClosed` 默认 true）：首次安装时本机已有工作区因此默认是「关闭工作区同步」，不导出/导入其会话，也不靠同名去加入远端的开放工作区。要用云朵菜单「重新开启同步」或 `/sync reopen <key|路径>`（创建者）重新打开，首次打开会如常完整上传历史。`defaultWorkspaceClosed: false` 恢复旧行为（默认 `open` + 同名绑定），仅用于兼容旧配置/测试；若某个 key 已经被远端发布过，补领 lifecycle 时仍保持 `open`，不会被这次默认值关掉。
 
 占位目录名取工作区标题，去掉 `/ \ : * ? " < > |` 和控制字符，最长 64 字符；重名时追加工作区键的短哈希。根目录下已存在的同名目录（包括用户自己的项目）一律不复用，避免把无关目录误绑成工作区。映射记录里的 `provisional` 只存在本机状态中，不会写进共享的 `meta/workspaces`。工作区存在期间如果占位目录被删除，下次导入会按记录的原路径重建，避免同一个键在多个目录之间漂移。
 
@@ -245,6 +247,7 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 | `incrementsDir` | `<syncDir>/out` | 增量批次目录，可指向 NAS |
 | `workspaceRoot` | `~/Documents/deepseek-harness` | 自动创建的占位工作区根目录（DSH 默认工作区的父目录） |
 | `createMissingWorkspaces` | `true` | 缺少项目目录时是否自动创建占位目录 |
+| `defaultWorkspaceClosed` | `true` | 新工作区（含首次安装时已有工作区）默认关闭同步；`false` 恢复旧行为（默认开启并允许同名工作区自动绑定） |
 | `deviceName` | 主机名 | 显示用设备名 |
 | `autoSyncMs` | `86400000`（24 小时） | 兜底定时同步间隔；watcher 不可用时自动缩到 5 分钟 |
 | `watch` | `true` | 是否监听共享目录的文件系统事件并立即同步 |
@@ -336,3 +339,4 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 - pluginVersion 版本门禁：`test/version-gate.mjs` 覆盖设备记录带版本、1.0.0 对 1.1.0 双向暂停（旧侧触发 `updater.check({install:true,reason:'peer'})`，新侧不重复更新、同版本 30 分钟冷却、关闭自动更新时不调用）、门禁期间不写 catalog/ACK、exclude 等写操作返回 `plugin-version-mismatch`、升级到同版本后恢复并清掉错误、更新版本元数据预检和更新版本批次拒绝（不 ACK、不删除 batch、整轮不导出）、缺字段/更旧数据仍可读、非法版本识别。`test/harness.mjs` 的 partial 夹具补了带 `pluginVersion` 的 device 记录，因为 `scanRemote()` 现在只接受同版本设备；`test/routes.mjs` 的 peer-1 device/catalog 夹具写当前 `package.json` 版本。`status()` 新增 `pluginVersion`、`compatibility` 和 peer.pluginVersion，`/partials` 新增 `compatibility`。
 - 同步状态弹窗重排：`PluginStatusDialog` 的 status 分支按「需要处理 / 统计 / 对端设备 / 更新 / 目录」分块；无问题时「需要处理」整块省略，并新增显示 `compatibility`、`lastImportError`、对端 `pluginVersion`/`dormant` 与 `incrementsDir`。只做了 `node --check client.js` 和 `npm test`；实际视觉/交互未做浏览器自动化验证。
 - 1.0.0 新机器空工作区（首个 1.0 发布版本，内容与 0.28.0 候选相同）：`test/harness.mjs` 新增断言——生产者只发布自己的工作区记录、没有会话，新机器 `init()`（`createMissingWorkspaces` 默认 true）会为它创建暂定占位目录并注册工作区，`pendingWorkspaces` 为空；这保证不点同步菜单也能在侧栏看到远端同步工作区。
+- 1.0.1 默认关闭工作区同步：`defaultWorkspaceClosed` 默认 true。`claimLifecycle()` 为全新 key 首次发布 `state:'closed'` lifecycle；首次安装的已有工作区显示「关闭工作区同步」，不导出/导入，重新开启后照常完整上传。默认安装不再按同名（只有同路径）自动绑定远端开放工作区。`test/harness.mjs` 新增“新装默认 closed + outbox 为 0 + reopen 后可同步”和“同名不同路径保持 closed”断言；已有用例显式设 `defaultWorkspaceClosed:false` 保持旧路径。

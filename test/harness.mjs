@@ -163,8 +163,8 @@ function makeCtx(persistence, registry) {
 
 const logs = []
 const log = (level, ...args) => logs.push([level, ...args])
-const a = new SyncEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { stateDir: path.join(root, 'state-a'), syncDir: shared, autoSyncMs: 0 }, log })
-const b = new SyncEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { stateDir: path.join(root, 'state-b'), syncDir: shared, autoSyncMs: 0 }, log })
+const a = new SyncEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-a'), syncDir: shared, autoSyncMs: 0 }, log })
+const b = new SyncEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-b'), syncDir: shared, autoSyncMs: 0 }, log })
 
 a.state = undefined
 await a.registry().create(wsA, 'ws-a')
@@ -329,7 +329,7 @@ const pc = new FakePersistence()
 const rc = new FakeRegistry()
 const c = new SyncEngine({
   ctx: makeCtx(pc, rc),
-  config: { stateDir: path.join(root, 'state-c'), syncDir: sharedC, incrementsDir: incC },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-c'), syncDir: sharedC, incrementsDir: incC },
   log,
 })
 await rc.create(wsA, 'ws-a')
@@ -365,7 +365,7 @@ const pm = new FakePersistence()
 const rm = new FakeRegistry()
 const m = new SyncEngine({
   ctx: makeCtx(pm, rm),
-  config: { stateDir: path.join(root, 'state-m'), syncDir: sharedM },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-m'), syncDir: sharedM },
   log,
 })
 await rm.create(wsM1, 'ws-m1')
@@ -405,7 +405,7 @@ const pn = new FakePersistence()
 const rn = new FakeRegistry()
 const n = new SyncEngine({
   ctx: makeCtx(pn, rn),
-  config: { stateDir: path.join(root, 'state-n'), syncDir: sharedM },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-n'), syncDir: sharedM },
   log,
 })
 const mappedNew = await n.mapWorkspace(keyM2, wsM3)
@@ -469,7 +469,7 @@ const pp = new FakePersistence()
 const rp = new FakeRegistry()
 const remoteProducer = new SyncEngine({
   ctx: makeCtx(pp, rp),
-  config: { stateDir: path.join(root, 'state-pp'), syncDir: sharedP },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pp'), syncDir: sharedP },
   log,
 })
 await rp.create(wsRemote, 'Team / App')
@@ -490,7 +490,7 @@ const qd = new FakePersistence()
 const rd = new FakeRegistry()
 const strict = new SyncEngine({
   ctx: makeCtx(qd, rd),
-  config: {
+  config: { defaultWorkspaceClosed: false,
     stateDir: path.join(root, 'state-strict'),
     syncDir: sharedP,
     workspaceRoot: path.join(root, 'strict-placeholders'),
@@ -510,7 +510,7 @@ const rq = new FakeRegistry()
 const placeholders = path.join(root, 'placeholders')
 const consumer = new SyncEngine({
   ctx: makeCtx(qp, rq),
-  config: {
+  config: { defaultWorkspaceClosed: false,
     stateDir: path.join(root, 'state-pp-consumer'),
     syncDir: sharedP,
     workspaceRoot: placeholders,
@@ -546,7 +546,7 @@ const epRegistry = new FakeRegistry()
 await epRegistry.create(emptyProducerRoot, 'Empty Project')
 const emptyProducer = new SyncEngine({
   ctx: makeCtx(epPersist, epRegistry),
-  config: { stateDir: path.join(root, 'state-empty-producer'), syncDir: sharedEmpty, deviceName: 'EP' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-empty-producer'), syncDir: sharedEmpty, deviceName: 'EP' },
   log,
 })
 await emptyProducer.init()
@@ -556,7 +556,7 @@ const ecPersist = new FakePersistence()
 const ecRegistry = new FakeRegistry()
 const emptyConsumer = new SyncEngine({
   ctx: makeCtx(ecPersist, ecRegistry),
-  config: {
+  config: { defaultWorkspaceClosed: false,
     stateDir: path.join(root, 'state-empty-consumer'), syncDir: sharedEmpty,
     workspaceRoot: path.join(root, 'empty-placeholders'), deviceName: 'EC',
   },
@@ -627,12 +627,12 @@ await rex.create(wsX, 'ws-x')
 await rex.create(wsY, 'ws-y')
 const ex = new SyncEngine({
   ctx: makeCtx(pex, rex),
-  config: { stateDir: path.join(root, 'state-ex'), syncDir: sharedX },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ex'), syncDir: sharedX },
   log,
 })
 const ey = new SyncEngine({
   ctx: makeCtx(pey, rey),
-  config: { stateDir: path.join(root, 'state-ey'), syncDir: sharedX },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ey'), syncDir: sharedX },
   log,
 })
 await ex.init()
@@ -740,17 +740,17 @@ await rRB.create(reclaimB, 'reclaim')
 await rRC.create(reclaimC, 'reclaim')
 const rma = new SyncEngine({
   ctx: makeCtx(pRA, rRA),
-  config: { stateDir: path.join(root, 'state-r-a'), syncDir: sharedR },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-r-a'), syncDir: sharedR },
   log,
 })
 const rmb = new SyncEngine({
   ctx: makeCtx(pRB, rRB),
-  config: { stateDir: path.join(root, 'state-r-b'), syncDir: sharedR },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-r-b'), syncDir: sharedR },
   log,
 })
 const rmc = new SyncEngine({
   ctx: makeCtx(pRC, rRC),
-  config: { stateDir: path.join(root, 'state-r-c'), syncDir: sharedR },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-r-c'), syncDir: sharedR },
   log,
 })
 await rma.init()
@@ -861,7 +861,7 @@ assert.equal(unknown.ok, false)
 await ex.setWorkspaceExcluded(keyX, true)
 const reloaded = new SyncEngine({
   ctx: makeCtx(pex, rex),
-  config: { stateDir: path.join(root, 'state-ex'), syncDir: sharedX },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ex'), syncDir: sharedX },
   log,
 })
 await reloaded.prepare()
@@ -894,17 +894,17 @@ await rLB.create(lifeB, 'Shared Project')
 await rLC.create(lifeC, 'Shared Project')
 const lla = new SyncEngine({
   ctx: makeCtx(pLA, rLA),
-  config: { stateDir: path.join(root, 'state-life-a'), syncDir: sharedL, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-life-a'), syncDir: sharedL, deviceName: 'A' },
   log,
 })
 const llb = new SyncEngine({
   ctx: makeCtx(pLB, rLB),
-  config: { stateDir: path.join(root, 'state-life-b'), syncDir: sharedL, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-life-b'), syncDir: sharedL, deviceName: 'B' },
   log,
 })
 const llc = new SyncEngine({
   ctx: makeCtx(pLC, rLC),
-  config: { stateDir: path.join(root, 'state-life-c'), syncDir: sharedL, deviceName: 'C' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-life-c'), syncDir: sharedL, deviceName: 'C' },
   log,
 })
 await lla.init()
@@ -1163,12 +1163,12 @@ await rNB.create(lateB, 'Late Project')
 await rNC.create(lateC, 'Late Project')
 const na = new SyncEngine({
   ctx: makeCtx(pNA, rNA),
-  config: { stateDir: path.join(root, 'state-late-a'), syncDir: sharedLate, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-late-a'), syncDir: sharedLate, deviceName: 'A' },
   log,
 })
 const nb = new SyncEngine({
   ctx: makeCtx(pNB, rNB),
-  config: { stateDir: path.join(root, 'state-late-b'), syncDir: sharedLate, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-late-b'), syncDir: sharedLate, deviceName: 'B' },
   log,
 })
 await na.init()
@@ -1190,7 +1190,7 @@ assert.equal(pNB.sessions.get('late-1').events.length, 3)
 // C installs after the increments are gone.
 const nc = new SyncEngine({
   ctx: makeCtx(pNC, rNC),
-  config: { stateDir: path.join(root, 'state-late-c'), syncDir: sharedLate, deviceName: 'C' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-late-c'), syncDir: sharedLate, deviceName: 'C' },
   log,
 })
 await nc.init()
@@ -1233,12 +1233,12 @@ await rLZA.create(lzA, 'Lease Project')
 await rLZB.create(lzB, 'Lease Project')
 const lza = new SyncEngine({
   ctx: makeCtx(pLZA, rLZA),
-  config: { stateDir: path.join(root, 'state-lz-a'), syncDir: sharedLZ, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz-a'), syncDir: sharedLZ, deviceName: 'A' },
   log,
 })
 const lzb = new SyncEngine({
   ctx: makeCtx(pLZB, rLZB),
-  config: { stateDir: path.join(root, 'state-lz-b'), syncDir: sharedLZ, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz-b'), syncDir: sharedLZ, deviceName: 'B' },
   log,
 })
 await lza.init()
@@ -1313,12 +1313,12 @@ await rLZ2A.create(lz2A, 'Lease Close Project')
 await rLZ2B.create(lz2B, 'Lease Close Project')
 const lz2a = new SyncEngine({
   ctx: makeCtx(pLZ2A, rLZ2A),
-  config: { stateDir: path.join(root, 'state-lz2-a'), syncDir: sharedLZ2, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz2-a'), syncDir: sharedLZ2, deviceName: 'A' },
   log,
 })
 const lz2b = new SyncEngine({
   ctx: makeCtx(pLZ2B, rLZ2B),
-  config: { stateDir: path.join(root, 'state-lz2-b'), syncDir: sharedLZ2, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz2-b'), syncDir: sharedLZ2, deviceName: 'B' },
   log,
 })
 await lz2a.init()
@@ -1351,12 +1351,12 @@ await rArchA.create(arDirA, 'Archive Project')
 await rArchB.create(arDirB, 'Archive Project')
 const archA = new SyncEngine({
   ctx: makeCtx(pArchA, rArchA),
-  config: { stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
   log,
 })
 const archB = new SyncEngine({
   ctx: makeCtx(pArchB, rArchB),
-  config: { stateDir: path.join(root, 'state-ar-b'), syncDir: sharedAR, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ar-b'), syncDir: sharedAR, deviceName: 'B' },
   log,
 })
 await archA.init()
@@ -1403,7 +1403,7 @@ await rArchB.unarchiveSession('arch-1')
 await archB.sync('arch-b-unarchive-2')
 const archAReload = new SyncEngine({
   ctx: makeCtx(pArchA, rArchA),
-  config: { stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
   log,
 })
 await archAReload.prepare()
@@ -1433,12 +1433,12 @@ await rCfA.create(cfDirA, 'Conflict Close')
 await rCfB.create(cfDirB, 'Conflict Close')
 const cfA = new SyncEngine({
   ctx: makeCtx(pCfA, rCfA),
-  config: { stateDir: path.join(root, 'state-cf-a'), syncDir: sharedCF, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-cf-a'), syncDir: sharedCF, deviceName: 'A' },
   log,
 })
 const cfB = new SyncEngine({
   ctx: makeCtx(pCfB, rCfB),
-  config: { stateDir: path.join(root, 'state-cf-b'), syncDir: sharedCF, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-cf-b'), syncDir: sharedCF, deviceName: 'B' },
   log,
 })
 await cfA.init()
@@ -1476,12 +1476,12 @@ await rSwA.create(swDirA, 'Seal Write')
 await rSwB.create(swDirB, 'Seal Write')
 const swA = new SyncEngine({
   ctx: makeCtx(pSwA, rSwA),
-  config: { stateDir: path.join(root, 'state-sw-a'), syncDir: sharedSW, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-sw-a'), syncDir: sharedSW, deviceName: 'A' },
   log,
 })
 const swB = new SyncEngine({
   ctx: makeCtx(pSwB, rSwB),
-  config: { stateDir: path.join(root, 'state-sw-b'), syncDir: sharedSW, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-sw-b'), syncDir: sharedSW, deviceName: 'B' },
   log,
 })
 await swA.init()
@@ -1525,12 +1525,12 @@ await rRwA.create(rwDirA, 'Reopen Closing')
 await rRwB.create(rwDirB, 'Reopen Closing')
 const rwA = new SyncEngine({
   ctx: makeCtx(pRwA, rRwA),
-  config: { stateDir: path.join(root, 'state-rw-a'), syncDir: sharedRW, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-rw-a'), syncDir: sharedRW, deviceName: 'A' },
   log,
 })
 const rwB = new SyncEngine({
   ctx: makeCtx(pRwB, rRwB),
-  config: { stateDir: path.join(root, 'state-rw-b'), syncDir: sharedRW, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-rw-b'), syncDir: sharedRW, deviceName: 'B' },
   log,
 })
 await rwA.init()
@@ -1568,12 +1568,12 @@ await rKpA.create(kpDirA, 'Known Peers')
 await rKpB.create(kpDirB, 'Known Peers')
 const kpA = new SyncEngine({
   ctx: makeCtx(pKpA, rKpA),
-  config: { stateDir: path.join(root, 'state-kp-a'), syncDir: sharedKP, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-kp-a'), syncDir: sharedKP, deviceName: 'A' },
   log,
 })
 const kpB = new SyncEngine({
   ctx: makeCtx(pKpB, rKpB),
-  config: { stateDir: path.join(root, 'state-kp-b'), syncDir: sharedKP, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-kp-b'), syncDir: sharedKP, deviceName: 'B' },
   log,
 })
 await kpA.init()
@@ -1632,12 +1632,12 @@ lgCtxB.waterfall = async (name, _payload, next) => {
 }
 const lgA = new SyncEngine({
   ctx: lgCtxA,
-  config: { stateDir: path.join(root, 'state-lg-a'), syncDir: sharedLG, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lg-a'), syncDir: sharedLG, deviceName: 'A' },
   log,
 })
 const lgB = new SyncEngine({
   ctx: lgCtxB,
-  config: { stateDir: path.join(root, 'state-lg-b'), syncDir: sharedLG, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lg-b'), syncDir: sharedLG, deviceName: 'B' },
   log,
 })
 await lgA.init()
@@ -1736,12 +1736,12 @@ lpCtxB.get = (name) => {
 }
 const lpA = new SyncEngine({
   ctx: lpCtxA,
-  config: { stateDir: path.join(root, 'state-lp-a'), syncDir: sharedLP, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lp-a'), syncDir: sharedLP, deviceName: 'A' },
   log,
 })
 const lpB = new SyncEngine({
   ctx: lpCtxB,
-  config: { stateDir: path.join(root, 'state-lp-b'), syncDir: sharedLP, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lp-b'), syncDir: sharedLP, deviceName: 'B' },
   log,
 })
 await lpA.init()
@@ -1827,12 +1827,12 @@ await rP0A.create(p0DirA, 'Overlap P0')
 await rP0B.create(p0DirB, 'Overlap P0')
 const p0A = new SyncEngine({
   ctx: makeCtx(pP0A, rP0A),
-  config: { stateDir: path.join(root, 'state-p0-a'), syncDir: sharedP0, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-p0-a'), syncDir: sharedP0, deviceName: 'A' },
   log,
 })
 const p0B = new SyncEngine({
   ctx: makeCtx(pP0B, rP0B),
-  config: { stateDir: path.join(root, 'state-p0-b'), syncDir: sharedP0, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-p0-b'), syncDir: sharedP0, deviceName: 'B' },
   log,
 })
 await p0A.init()
@@ -1903,12 +1903,12 @@ await rBcA.create(bcDirA, 'Become Excluded')
 await rBcB.create(bcDirB, 'Become Excluded')
 const bcA = new SyncEngine({
   ctx: makeCtx(pBcA, rBcA),
-  config: { stateDir: path.join(root, 'state-bc-a'), syncDir: sharedBC, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-bc-a'), syncDir: sharedBC, deviceName: 'A' },
   log,
 })
 const bcB = new SyncEngine({
   ctx: makeCtx(pBcB, rBcB),
-  config: { stateDir: path.join(root, 'state-bc-b'), syncDir: sharedBC, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-bc-b'), syncDir: sharedBC, deviceName: 'B' },
   log,
 })
 await bcA.init()
@@ -1943,12 +1943,12 @@ await rDmA.create(dmDirA, 'Dormant Unsent')
 await rDmB.create(dmDirB, 'Dormant Unsent')
 const dmA = new SyncEngine({
   ctx: makeCtx(pDmA, rDmA),
-  config: { stateDir: path.join(root, 'state-dm-a'), syncDir: sharedDM, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-dm-a'), syncDir: sharedDM, deviceName: 'A' },
   log,
 })
 const dmB = new SyncEngine({
   ctx: makeCtx(pDmB, rDmB),
-  config: { stateDir: path.join(root, 'state-dm-b'), syncDir: sharedDM, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-dm-b'), syncDir: sharedDM, deviceName: 'B' },
   log,
 })
 await dmA.init()
@@ -2008,12 +2008,12 @@ await rHxA.create(hxDirA, 'Hidden Excluded')
 await rHxB.create(hxDirB, 'Hidden Excluded')
 const hxA = new SyncEngine({
   ctx: makeCtx(pHxA, rHxA),
-  config: { stateDir: path.join(root, 'state-hx-a'), syncDir: sharedHX, deviceName: 'A' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-hx-a'), syncDir: sharedHX, deviceName: 'A' },
   log,
 })
 const hxB = new SyncEngine({
   ctx: makeCtx(pHxB, rHxB),
-  config: { stateDir: path.join(root, 'state-hx-b'), syncDir: sharedHX, deviceName: 'B' },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-hx-b'), syncDir: sharedHX, deviceName: 'B' },
   log,
 })
 await hxA.init()
@@ -2055,7 +2055,7 @@ for (const [index, registry] of r3.entries()) await registry.create(dirsF3[index
 const p3 = [new FakePersistence(), new FakePersistence(), new FakePersistence()]
 const e3 = p3.map((persistence, index) => new SyncEngine({
   ctx: makeCtx(persistence, r3[index]),
-  config: { stateDir: path.join(root, `state-f3-${index}`), syncDir: sharedF3, deviceName: `F3-${index}` },
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, `state-f3-${index}`), syncDir: sharedF3, deviceName: `F3-${index}` },
   log,
 }))
 for (const engine of e3) await engine.init()
@@ -2086,6 +2086,90 @@ assert.equal(f3Groups[0].threadId, 'f3-1')
 assert.equal(f3Groups[0].sessionIds.length, 3)
 assert.equal((await e3[0].status()).conflicts, 0)
 console.log('three-way conflict auto-fork ok')
+
+// ── Fresh install: pre-existing local workspaces start with sync closed ─────
+const sharedDef = path.join(root, 'shared-default-closed')
+const dirDef = path.join(root, 'default-closed-ws')
+await fsp.mkdir(dirDef, { recursive: true })
+const rDef = new FakeRegistry()
+await rDef.create(dirDef, 'Default Closed')
+const pDef = new FakePersistence()
+pDef.addSession('def-1', dirDef, [{ type: 'user/message', text: 'local before plugin install' }])
+const eDef = new SyncEngine({
+  ctx: makeCtx(pDef, rDef),
+  config: {
+    stateDir: path.join(root, 'state-default-closed'),
+    syncDir: sharedDef,
+    defaultWorkspaceClosed: true,
+  },
+  log,
+})
+await eDef.init()
+const dirDefReal = await fsp.realpath(dirDef)
+const defKey = Object.keys(eDef.state.workspaces).find(key => eDef.state.workspaces[key].path === dirDefReal)
+assert.ok(defKey, 'the pre-existing local workspace must be present')
+const defState = (await eDef.workspaceSyncStates()).find(item => item.key === defKey)
+assert.equal(defState.closed, true, 'a brand-new install starts with workspace sync closed')
+assert.equal(defState.excluded, true)
+assert.equal(defState.isOwner, true)
+const defLifecycle = JSON.parse(await fsp.readFile(
+  path.join(sharedDef, 'meta', 'lifecycle', `${safeSegment(defKey)}.json`), 'utf8',
+))
+assert.equal(defLifecycle.state, 'closed')
+await eDef.sync('def-closed-sync')
+assert.equal((await eDef.outboxStats()).sessions, 0, 'a default-closed workspace exports nothing')
+const defReopened = await eDef.reopenWorkspace(defKey)
+assert.equal(defReopened.ok, true)
+assert.equal(JSON.parse(await fsp.readFile(
+  path.join(sharedDef, 'meta', 'lifecycle', `${safeSegment(defKey)}.json`), 'utf8',
+)).state, 'open')
+await eDef.sync('def-reopened-sync')
+assert.ok((await eDef.outboxStats()).sessions > 0)
+assert.equal((await eDef.workspaceSyncStates()).find(item => item.key === defKey).closed, false)
+console.log('fresh-install workspace defaults to closed sync ok')
+
+// Same-title workspaces on different paths must not bypass the default-closed
+// install by binding to a remote open workspace.
+const sharedTitle = path.join(root, 'shared-default-title')
+const dirTitleOld = path.join(root, 'title-old')
+const dirTitleNew = path.join(root, 'title-new')
+for (const dir of [dirTitleOld, dirTitleNew]) await fsp.mkdir(dir, { recursive: true })
+const rTitleOld = new FakeRegistry(); await rTitleOld.create(dirTitleOld, 'SameTitle')
+const pTitleOld = new FakePersistence()
+const eTitleOld = new SyncEngine({
+  ctx: makeCtx(pTitleOld, rTitleOld),
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-title-old'), syncDir: sharedTitle },
+  log,
+})
+await eTitleOld.init()
+pTitleOld.addSession('title-old-1', dirTitleOld, [{ type: 'user/message', text: 'old' }])
+await eTitleOld.sync('title-old-sync')
+const titleOldKey = Object.keys(eTitleOld.state.workspaces)[0]
+
+const rTitleNew = new FakeRegistry(); await rTitleNew.create(dirTitleNew, 'SameTitle')
+const pTitleNew = new FakePersistence()
+pTitleNew.addSession('title-new-1', dirTitleNew, [{ type: 'user/message', text: 'new machine' }])
+const eTitleNew = new SyncEngine({
+  ctx: makeCtx(pTitleNew, rTitleNew),
+  config: {
+    stateDir: path.join(root, 'state-title-new'),
+    syncDir: sharedTitle,
+    workspaceRoot: path.join(root, 'title-new-root'),
+    defaultWorkspaceClosed: true,
+  },
+  log,
+})
+await eTitleNew.init()
+const dirTitleNewReal = await fsp.realpath(dirTitleNew)
+const titleNewRecord = Object.entries(eTitleNew.state.workspaces)
+  .find(([, record]) => record.path === dirTitleNewReal)
+assert.ok(titleNewRecord !== undefined)
+assert.notEqual(titleNewRecord[0], titleOldKey, 'same title on a different path must not auto-bind')
+assert.equal(titleNewRecord[1].closed, true)
+assert.equal((await eTitleNew.workspaceSyncStates()).find(item => item.key === titleNewRecord[0]).closed, true)
+const titleOldState = (await eTitleNew.workspaceSyncStates()).find(item => item.key === titleOldKey)
+assert.equal(titleOldState?.closed, false, 'the remote open workspace itself stays open')
+console.log('same-title different-path stays closed on default install ok')
 
 console.log('logs', logs.slice(-6))
 console.log('OK')

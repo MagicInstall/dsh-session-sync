@@ -64,6 +64,7 @@ async function dispatch(listener, payload) {
 {
   const fake = makeCtx({ sessionPersistence: makePersistence() })
   apply(fake.ctx, {
+    defaultWorkspaceClosed: false,
     syncDir: path.join(root, 'shared-a'),
     incrementsDir: path.join(root, 'out-a'),
     stateDir: path.join(root, 'state-a'),
@@ -89,6 +90,7 @@ async function dispatch(listener, payload) {
   try {
     const fake = makeCtx({ sessionPersistence: makePersistence() })
     apply(fake.ctx, {
+      defaultWorkspaceClosed: false,
       syncDir: path.join(root, 'shared-b'),
       incrementsDir: path.join(root, 'out-b'),
       stateDir: path.join(root, 'state-b'),
@@ -113,6 +115,7 @@ async function dispatch(listener, payload) {
 {
   const fake = makeCtx({ sessionPersistence: makePersistence() })
   apply(fake.ctx, {
+    defaultWorkspaceClosed: false,
     enabled: false,
     syncDir: path.join(root, 'shared-c'),
     incrementsDir: path.join(root, 'out-c'),
