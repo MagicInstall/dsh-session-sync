@@ -238,6 +238,10 @@ await b.sync('incremental-b2')
 await a.sync('incremental-a2')
 assert.equal(a.service('sessionPersistence').sessions.get('session-1').events.length, 6)
 assert.equal(a.service('sessionPersistence').sessions.get('session-1').events[5].text, 'fifth from B')
+// Sequential handoff is a fast-forward: no new session/thread is created.
+assert.equal(a.service('sessionPersistence').sessions.size, 2)
+assert.equal(b.service('sessionPersistence').sessions.size, 2)
+assert.equal(a.threadOf('session-1'), 'session-1')
 
 // Divergence: both append a different event at seq 6.
 a.service('sessionPersistence').appendEvents('session-1', [{ type: 'user/message', text: 'A diverge' }])
@@ -246,8 +250,64 @@ await a.sync('diverge-a')
 await b.sync('diverge-b')
 const conflicts = await b.status()
 console.log('conflicts', conflicts.conflicts)
-assert.ok(conflicts.conflicts >= 1)
-assert.equal(b.service('sessionPersistence').sessions.get('session-1').events[6].text, 'B diverge')
+assert.equal(conflicts.conflicts, 0, 'the conflict is split into sessions without writing a warning record')
+assert.equal(b.lastReport.inbound.autoForked, 1)
+const afterBIds = [...b.service('sessionPersistence').sessions.keys()].sort()
+assert.equal(afterBIds.length, 3)
+const forkId = afterBIds.find(id => id !== 'session-1' && id !== 'session-2')
+assert.ok(forkId, 'a deterministic conflict fork session is created')
+assert.equal(afterBIds.filter(id => !['session-1', 'session-2'].includes(id)).length, 1)
+const afterBTexts = afterBIds.map(id => b.service('sessionPersistence').sessions.get(id).events.at(-1)?.text)
+assert.ok(afterBTexts.includes('A diverge'))
+assert.ok(afterBTexts.includes('B diverge'))
+assert.equal(b.threadOf(forkId), 'session-1')
+assert.deepEqual(
+  (await b.branchGroups()).find(group => group.threadId === 'session-1')?.sessionIds,
+  ['session-1', forkId].sort(),
+)
+
+// The winner can scan the same unresolved remote branch again before the
+// other machine catches up; that must not create a second fork.
+await b.sync('diverge-b-retry')
+assert.deepEqual([...b.service('sessionPersistence').sessions.keys()].sort(), afterBIds)
+
+// The other machine computes the same split on its next normal sync pass.
+await a.sync('diverge-a2')
+assert.deepEqual(
+  [...a.service('sessionPersistence').sessions.keys()].sort(),
+  afterBIds,
+)
+for (const id of afterBIds) {
+  assert.deepEqual(
+    a.service('sessionPersistence').sessions.get(id).events.map(event => event.text ?? event.type),
+    b.service('sessionPersistence').sessions.get(id).events.map(event => event.text ?? event.type),
+    `both machines agree on the contents of ${id}`,
+  )
+}
+const allAfterTexts = afterBIds.map(id => a.service('sessionPersistence').sessions.get(id).events.at(-1)?.text)
+assert.ok(allAfterTexts.includes('A diverge'))
+assert.ok(allAfterTexts.includes('B diverge'))
+assert.deepEqual(await a.branchGroups(), await b.branchGroups())
+assert.equal((await a.status()).conflicts, 0)
+assert.ok(a.registry().list().some(workspace => workspace.sessionIds.includes('session-1')))
+assert.ok(a.registry().list().some(workspace => workspace.sessionIds.includes(forkId)))
+assert.equal(
+  (await fsp.readdir(path.join(shared, 'meta', 'conflicts')))
+    .filter(name => name.endsWith('.json')).length,
+  0,
+  'auto-resolved conflicts leave no warning files',
+)
+
+// A fork is an ordinary session: continuing it syncs normally.
+a.service('sessionPersistence').appendEvents(forkId, [{ type: 'user/message', text: 'continue on fork' }])
+await a.sync('fork-continue-a')
+await b.sync('fork-continue-b')
+assert.equal(
+  b.service('sessionPersistence').sessions.get(forkId).events.at(-1).text,
+  'continue on fork',
+)
+await a.sync('fork-continue-a2')
+assert.equal((await b.status()).conflicts, 0)
 
 // relink
 const wsB2 = path.join(root, 'ws-b2')
@@ -474,6 +534,42 @@ const provisionalText = await consumer.statusText()
 assert.ok(provisionalText.includes('占位，项目文件不在本机'))
 assert.ok(provisionalText.includes(placeholders))
 console.log('placeholder import ok', consumerRecord)
+
+// A remote workspace with no sessions still becomes visible on a new machine:
+// the shared workspace record alone creates a placeholder, without waiting for
+// a first session or a manual map/sync.
+const sharedEmpty = path.join(root, 'shared-empty')
+const emptyProducerRoot = path.join(root, 'empty-producer-ws')
+await fsp.mkdir(emptyProducerRoot, { recursive: true })
+const epPersist = new FakePersistence()
+const epRegistry = new FakeRegistry()
+await epRegistry.create(emptyProducerRoot, 'Empty Project')
+const emptyProducer = new SyncEngine({
+  ctx: makeCtx(epPersist, epRegistry),
+  config: { stateDir: path.join(root, 'state-empty-producer'), syncDir: sharedEmpty, deviceName: 'EP' },
+  log,
+})
+await emptyProducer.init()
+// Simulate a different machine: the producer's local directory does not exist here.
+await fsp.rm(emptyProducerRoot, { recursive: true, force: true })
+const ecPersist = new FakePersistence()
+const ecRegistry = new FakeRegistry()
+const emptyConsumer = new SyncEngine({
+  ctx: makeCtx(ecPersist, ecRegistry),
+  config: {
+    stateDir: path.join(root, 'state-empty-consumer'), syncDir: sharedEmpty,
+    workspaceRoot: path.join(root, 'empty-placeholders'), deviceName: 'EC',
+  },
+  log,
+})
+await emptyConsumer.init()
+assert.equal(ecPersist.sessions.size, 0)
+assert.equal(ecRegistry.list().length, 1)
+assert.equal(ecRegistry.list()[0].title, 'Empty Project')
+const emptyRecord = Object.values(emptyConsumer.state.workspaces).find(record => record.title === 'Empty Project')
+assert.ok(emptyRecord?.provisional === true)
+assert.equal((await emptyConsumer.pendingWorkspaces()).length, 0)
+console.log('empty remote workspace placeholder ok')
 
 // A later sync must keep the provisional flag and not create a second workspace.
 await consumer.sync('consumer-again')
@@ -1949,6 +2045,47 @@ hxB.state.workspaces['zz-old-pending'] = {
 assert.equal(await hxB.keyForCwd(hxB.state.workspaces[keyHX].path), keyHX)
 delete hxB.state.workspaces['zz-old-pending']
 console.log('closing excluded stays visible ok')
+
+// ── Three machines diverging from the same point all converge by sync ─────
+const sharedF3 = path.join(root, 'shared-conflict-three')
+const dirsF3 = ['a', 'b', 'c'].map(name => path.join(root, `f3-${name}`))
+for (const dir of dirsF3) await fsp.mkdir(dir, { recursive: true })
+const r3 = dirsF3.map((dir, index) => new FakeRegistry())
+for (const [index, registry] of r3.entries()) await registry.create(dirsF3[index], 'Conflict Three')
+const p3 = [new FakePersistence(), new FakePersistence(), new FakePersistence()]
+const e3 = p3.map((persistence, index) => new SyncEngine({
+  ctx: makeCtx(persistence, r3[index]),
+  config: { stateDir: path.join(root, `state-f3-${index}`), syncDir: sharedF3, deviceName: `F3-${index}` },
+  log,
+}))
+for (const engine of e3) await engine.init()
+p3[0].addSession('f3-1', dirsF3[0], [{ type: 'user/message', text: 'base' }])
+for (const engine of e3) await engine.sync('f3-init')
+for (const [index, persistence] of p3.entries()) {
+  persistence.appendEvents('f3-1', [{ type: 'user/message', text: `branch-${index}` }])
+}
+for (let round = 0; round < 4; round += 1) {
+  for (const engine of e3) await engine.sync(`f3-round-${round}`)
+}
+const f3Ids = e3.map(engine => [...engine.service('sessionPersistence').sessions.keys()].sort())
+assert.deepEqual(f3Ids[1], f3Ids[0])
+assert.deepEqual(f3Ids[2], f3Ids[0])
+assert.equal(f3Ids[0].length, 3)
+for (const id of f3Ids[0]) {
+  const contents = p3.map(persistence => persistence.sessions.get(id).events.map(event => event.text ?? event.type))
+  assert.deepEqual(contents[1], contents[0], `three machines agree on ${id}`)
+  assert.deepEqual(contents[2], contents[0], `three machines agree on ${id}`)
+}
+const f3Tails = f3Ids[0].map(id => p3[0].sessions.get(id).events.at(-1).text ?? p3[0].sessions.get(id).events.at(-1).type)
+assert.ok(f3Tails.includes('branch-0'))
+assert.ok(f3Tails.includes('branch-1'))
+assert.ok(f3Tails.includes('branch-2'))
+const f3Groups = await e3[0].branchGroups()
+assert.equal(f3Groups.length, 1)
+assert.equal(f3Groups[0].threadId, 'f3-1')
+assert.equal(f3Groups[0].sessionIds.length, 3)
+assert.equal((await e3[0].status()).conflicts, 0)
+console.log('three-way conflict auto-fork ok')
 
 console.log('logs', logs.slice(-6))
 console.log('OK')

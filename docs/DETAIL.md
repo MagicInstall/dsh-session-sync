@@ -146,6 +146,20 @@
 - 点击打开的是和插件详情页同一个操作菜单。入口用 `openPluginMenu(anchor, 'session', { rail: !wide })` 把按钮矩形和触发元素写进内存 store，菜单仍在 `shell.overlay` 里固定定位；折叠/展开侧栏时会把已打开的菜单关掉。
 - 侧栏入口没有复制引擎逻辑：菜单里的动作仍然走 `POST /plugins/session-sync/ops` 和 `/workspaces`。
 
+### 同步状态弹窗
+
+「查看同步状态…」打开的 `PluginStatusDialog` 在 `status` 分支里按用途分块，不再把所有字段平铺成 12 行。数据仍来自 `POST /plugins/session-sync/ops { action:'status' }`（`engine.status()`），没有新增 Host 路由。
+
+- 顶部：状态徽标和一行 meta（本机设备名 / 设备 id、上次同步时间）。
+- **需要处理**：只在出现问题时出现，无问题时整块省略。显示插件版本不一致（`status.compatibility.peers` 的 name / pluginVersion / newer|older|unknown）、`lastError`（compatibility 已给出信息时不再重复显示原文）、`lastImportError`、未同步完整会话数、冲突文件数、待映射工作区列表。
+- 统计卡片：待发送、待导入（`outbox` / `inbox` 的 sessions、files、bytes）、未同步完整会话数、冲突文件数。
+- 对端设备：名字、插件版本（无则「版本未知」）、`dormant` 休眠标记、最近出现时间；这些字段来自 `status.peers`，此前弹窗只显示名字和时间。
+- 更新：`status.pluginVersion` / `status.update` 的 `updateSummaryText()`（自动更新状态、最近检查 / 失败原因）。
+- 目录：`syncDir`（可复制）与 `incrementsDir`，带 iCloud 标记。
+- 底部按钮：检查更新 / 刷新 / 关闭。
+
+弹窗沿用原来的 `shell.overlay` 固定定位、焦点陷阱、Esc 关闭和 `pluginError` 内联错误；`dialog.kind === 'verify'` 的对照结果分支不变。
+
 ### 地址与令牌的传递（桌面应用）
 
 桌面应用不通过 Host 的 `webServer` 渲染 index：它自己从 `dsh-web-frontend/dist` 读取静态 `index.html`，再用 IPC 把 Host 收集到的注入表交给页面（`dshDesktopBoot.ready()` → `applyIndexInjections`）。因此 `tapIndex` 这种只改服务端 HTML 的写法在桌面窗口里**永远到不了页面**，页面拿不到 token，云朵图标菜单能打开但“排除此工作区”会静默失败。
@@ -167,6 +181,8 @@
 
 `knownPeers` 只在一轮导出完全没有失败时更新，所以失败的轮次会在下一次继续按全量重试。新设备是否出现取决于它写入的 `meta/devices/<id>.json` 是否已被其他机器看到，跨机文件同步有延迟时最多等一个同步周期。
 
+新机器不需要手动点同步：Host 的 `apply()` 在加载时自动 `engine.init()` → 启动 watcher → `engine.sync('startup')`；其他机器通过 watcher 看到新设备记录后会自动重发一次完整历史，新机器再被 watcher 触发同步并导入。若某个工作区在远端只有工作区记录、没有任何会话，`adoptRemoteWorkspaces()` 也会在 `createMissingWorkspaces`（默认 true）下创建占位目录并注册工作区，所以它不依赖第一次会话导入才会出现在侧栏。
+
 ## 归档状态同步
 
 DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archivedSessionIds` 里（单个会话归档和“归档工作区”= `archiveAllSessions` 都写这个集合），不在会话日志里，所以单独同步：
@@ -175,13 +191,28 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 - 每轮 `syncArchiveState()`（`importSessions` 之后调用，`init` 也会调用）：读本机 `workspaceRegistry.archivedSessionIds` 与上次记录的 `state.archiveSeen` 做差 → 本机新发生的归档/取消归档写成自己的 record（`at = Date.now()`）；然后合并所有设备的 records（按 `at`、再用 deviceId 决胜的 last-writer-wins），对与本地不同的会话调用 `workspaceRegistry.archiveSession(id)` / `unarchiveSession(id)`，成功后更新 `archiveSeen`，避免把远端决定回写成自己的新动作造成乒乓。
 - 归档遇到本机正在使用的会话时 `archiveSession` 会拒绝（`WorkspaceActiveSessionError`）；捕获后不更新 `archiveSeen`，下一次同步重试，直到会话空闲归档成功。未知会话（尚未同步到本机）同样留待下次。
 - `state.archiveSeen` 持久化在本地 `state.json`，重启不会把旧的归档状态当成新动作覆盖掉别端更新的取消归档决定。升级前已经归档的会话在第一次同步会被当作本机的初始决定发布，从而传播给其他端。
-- DSH 的归档/取消归档会写 workspace domain，不会触发 `session/flush`；`index.js` 另监听 `domain/changed`（`domain === 'workspace' && table === '' && put` 且带 `archivedSessionIds`）→ `engine.scheduleFlushSync()`，让本机归档能较快进入同步（默认 15s 防抖 + 对端 autoSyncMs 轮询）。
+- DSH 的归档/取消归档会写 workspace domain，不会触发 `session/flush`；`index.js` 另监听 `domain/changed`（`domain === 'workspace' && table === '' && put` 且带 `archivedSessionIds`）→ `engine.scheduleFlushSync()`，让本机归档能较快进入同步（默认 15s 防抖；对端靠 watcher 立即触发，另有 24h 兜底）。
 - 归档记录 `meta/archive/<device>.json` 写入 `pluginVersion` 并在 `readArchiveRecords()` 里用 `documentVersionIssue()` 跳过更新/非法版本文档（与其它 meta 一致）。本地决定的时间戳用 `domain/changed` 记下的 `archiveChangeAt`（用户动作发生时），不是同步时重打的 `Date.now()`；`/sync forget <device>` 会一并删除它的 archive 记录并走 `mutationCompatibilityBlock()`。
 - 归档状态只表示 DSH 的归档集合；它不改变 lifecycle/创建者/lease，不触发 close 或删除。`archiveAllSessions` 就是对工作区当时每个未归档会话 id 各写一条决定。后来新导入的会话 id 不在已归档集合里，会正常显示；再点一次“归档所有会话”即可。
 
 ## 冲突
 
-导入一批事件时，如果本机在同一区间已有不同的事件（说明两台机器都从同一个点继续了对话），插件不会覆盖任何一方：写入 `meta/conflicts/` 记录，跳过该会话并保留增量文件。此时可以用 `/sync` 查看冲突，并手动决定保留哪边（当前版本不自动合并）。
+导入一批事件时，如果本机在同一区间已有不同的事件（说明两台机器都从同一个点继续了对话），插件会自动把两个分支都保留成普通会话，不需要用户选择：
+
+- 先找两边第一处分歧 `p`，对 `events[0..p]` 计算跨设备一致的 branch key（`working-directory/change` 的 cwd 在哈希前置为占位符，因为那是同步层唯一按机器改写的字段）。key 较小的一支继续使用原 `sessionId`，另一支用原 `sessionId` 和该分支 key 派生确定的 fork sessionId（`session-…`）；每台机器独立算出同一个结果。
+- 本机分支赢：远端分支完整克隆为 fork 会话，原会话不动。本机分支输：先把本地分支完整克隆到同一个 fork id，再删掉原会话并用胜出分支重建原 `sessionId`（保留原 header、`isSeeded`、`inheritedEventCount`），重新挂回原工作区并从 seq 0 重导出；旧分支的 outbox 和导出游标被清理。新 fork 在同一个工作区里可见并像普通会话一样继续同步。
+- 只在远端所有 batch 都到齐、能拼出完整日志时才分叉（GC 只保留未 ACK 的尾批，因此用本地已确认的共同前缀补全分支）；否则沿用旧流程：写 `meta/conflicts/<source>-<session>-<time>.json`，`conflictSessions` 记入该会话，下一轮重试。自动分叉成功后清掉该 `sessionId` 的旧冲突提示文件；`lastReport.inbound.autoForked` 是本轮自动处理的会话数。
+- 本机正在使用（live）的会话仍和普通导入一样跳过，不会在会话打开时被替换；等它不再 live 后的下一轮同步再自动分叉。
+- 关闭中的工作区（`closing` / `committing`）不自动分叉：新 fork 不在已签发的 seal/session 集合里，仍走旧的“冲突阻挡收齐”逻辑。
+- fork 会复制原 header 和整段事件（包括已有的 `session/title`），所以目前和原会话同名，不会自动加「冲突副本」后缀。
+- 顺带修了 ACK 的边界：`verifiedSeq` 原来从 `currentSeq` 开始，本地领先远端时会提前 ACK 到自己的长度，对端随后 GC 掉揭示冲突的批次；现在只 ACK 本轮由该来源 batch 实际验证过的前缀，两台机器下一轮才能看到同一对分支并独立算出同一个分叉结果。
+
+### thread 与分支标识（0.27.0）
+
+- `state.threads` 是本地 `sessionId -> threadId` 映射；普通会话没有条目，以自己为 thread root。自动分叉的 fork 在 `resolveSessionConflict` 里继承原会话的 threadId，后续 fork 再分叉也继续继承同一 thread。
+- 批次元数据带 `threadId`：一台设备从远端导入自动 fork 时，即使没有参与原冲突，也会在创建该会话后记录同样的 thread 归属。`branchGroups()` 读出同一 thread 的所有可见分支；`/partials` 返回 `branchGroups`，侧栏在属于多分支 thread 的会话行上显示「分支 N」徽标。
+- 顺序接力不创建 fork：远端事件与本地是同一前缀且只是更长时，`importSession` 直接追加回到同一 `sessionId`。只有同一区间已有不同事件（真正的并发写）才进入上面的自动分叉。
+- 线程只是同步层分组元数据，DSH 的 Session 仍然是线性日志：哈希选中的分支继续占原 `sessionId` 是会话记录的显示锚点；DSH 会话列表还不能把同一 thread 的多个分支折叠成树/分支视图，目前只通过「分支 N」徽标提示它们属于同一 thread。没有新增事件父子哈希或 DAG：分支间用事件数组前缀相等判断 fast-forward，跨端一致的 branchKey 只在分叉时计算。
 
 ## 已同步数据的回收
 
@@ -189,6 +220,15 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 - 增量目录由 `incrementsDir` 配置，默认 `<syncDir>/out`，可以指向挂载的 NAS；元数据始终在 `syncDir`。
 - 导出方仅在**所有其他已知设备**都确认后才删除自己的增量批次。
 - 被移除的设备会阻塞回收，用 `/sync forget <device>` 清理它的设备与回执记录。
+
+## 同步触发（watcher）
+
+- `index.js` 在 `engine.init()` 成功后、`engine.sync('startup')` 之前启动 `lib/watcher.js` 的 watcher。这样启动扫描期间到达的变化会被接住；DSH 启动前 iCloud 已经落盘的变化由无条件执行的 startup 同步补齐（FSEvents 不回放 watcher 创建前的事件）。
+- watcher 用 `fs.watch(syncDir, { recursive: true })`；默认 `incrementsDir` 在 `syncDir` 内，一次递归监听就覆盖两者。单独配置到外部的 `incrementsDir` 会再监听一个根。事件触发后按 `watchDebounceMs`（默认 1000ms）防抖并合并，然后跑普通的 `engine.sync('watch')`——watcher 只是提示，完整同步本身才是正确性来源。
+- 过滤自己写入的事件：`out/<本机设备>/…` 和 `meta/{devices,workspaces,exclusions,archive,catalog,acks}/<本机设备>.json`、`meta/lifecycle-{seals,acks,late}/<key>/<本机设备>.json` 不触发；`meta/conflicts/` 是本地导入器写的提示记录，也忽略；共享的 `meta/lifecycle/<key>.json` 不过滤（本地状态转换时最多多跑一轮，且它不会每轮重写，不会形成循环）。`isOwnSharedPath()` 有独立单测。
+- `engine.sync()` 现在会在已有一次 pass 运行时记录一个 `queuedSyncReason`，结束后再补跑一次（多次触发只保留最后一个原因）。这避免 watcher / flush / 操作后的 sync 调用撞上正在进行的 pass 时被 `sync()` 直接返回旧 Promise 而丢掉；对一天才兜底一次的场景尤其重要。返回值是包含补跑那一次的 Promise。
+- 兜底：`autoSyncMs` 默认 24 小时；另有 30 秒的纯内存时钟检查，`Date.now()` 间隔超过两个 tick 就认为系统刚从睡眠恢复并调用 `engine.sync('resume')`（不访问 iCloud）。watcher 抛错或启动失败时会自动把兜底间隔缩到 5 分钟并记录日志。`watch: false` 可关闭 watcher（此时请自行设小 `autoSyncMs`）。
+- 待验证：`test/watcher.mjs` 覆盖自己写入过滤、真实临时目录的递归监听、防抖与运行中触发补跑、`sync()` 排队、resume 检测；**尚未在两台真实 Mac 的 iCloud 目录上验证 iCloud File Provider 落盘时 FSEvents 的送达时间和漏报率**。
 
 ## 不包含
 
@@ -206,7 +246,9 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 | `workspaceRoot` | `~/Documents/deepseek-harness` | 自动创建的占位工作区根目录（DSH 默认工作区的父目录） |
 | `createMissingWorkspaces` | `true` | 缺少项目目录时是否自动创建占位目录 |
 | `deviceName` | 主机名 | 显示用设备名 |
-| `autoSyncMs` | `180000` | 定时同步间隔 |
+| `autoSyncMs` | `86400000`（24 小时） | 兜底定时同步间隔；watcher 不可用时自动缩到 5 分钟 |
+| `watch` | `true` | 是否监听共享目录的文件系统事件并立即同步 |
+| `watchDebounceMs` | `1000` | watcher 事件触发同步前的防抖 |
 | `flushDebounceMs` | `15000` | 会话 flush 后的防抖 |
 | `deviceLeaseMs` | `604800000`（7 天） | 设备多久没同步算休眠（不等待其 ACK/封印，回来全量补齐）；`0` = 永不过期；创建者永远不因租约被跳过 |
 | `gc` | `true` | 是否回收已确认的增量 |
@@ -254,12 +296,12 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 
 - `store.state.update` 来自每 5 秒一次的 `/partials`。`updateSummaryText()` 渲染 `restartRequired`、`updateAvailable`、`autoUpdate: false`、最近错误和上次检查时间；`updateActionText()` 决定菜单项文案（「检查更新」/「更新到 vX」/「更新已安装，重启 DSH 后生效」）。
 - `runPluginAction('update')` POST 后按 `outcome` 给通知：`updated` 已更新并重载、`installed` 已安装需重启、`up-to-date` 最新、`available` 有可用更新；成功后会再取一次 status 刷新已打开的状态对话框，并触发 `/partials` 刷新。失败时沿用 `pluginError` 和通知通道（`updateFailed`）。
-- 状态对话框多出「插件版本」「自动更新」两行，以及底部「检查更新」按钮；通知和菜单文案中英文都有。
+- 状态对话框现在按「需要处理 / 统计 / 对端设备 / 更新 / 目录」分块；「插件版本」「自动更新」在「更新」块里，底部仍是「检查更新」按钮；通知和菜单文案中英文都有。
 
 ## 验证记录
 
 - 在两台内存后端上跑通：双向增量、工作区路径映射、ACK 回收、冲突检测、符号链接式重指向（`test/harness.mjs`）。
-- 占位工作区：未映射工作区的会话导入时自动创建 `<workspaceRoot>/<标题>`，标题中的 `/` 等字符被清洗，`provisional` 标记在后续同步中保留；占位目录被删除后按原路径重建；`/sync relink` 自动移除空占位目录；`createMissingWorkspaces: false` 时回到待映射状态（`test/harness.mjs`）。
+- 占位工作区：未映射工作区在 `adoptRemoteWorkspaces()` 或会话导入时自动创建 `<workspaceRoot>/<标题>`（没有会话的空工作区也会出现），标题中的 `/` 等字符被清洗，`provisional` 标记在后续同步中保留；占位目录被删除后按原路径重建；`/sync relink` 自动移除空占位目录；`createMissingWorkspaces: false` 时回到待映射状态（`test/harness.mjs` 新增空工作区新机器加入断言）。
 - 在本机真实 DSH 上验证：48 个会话、70 个批次、约 18.9MB 增量完整落在 iCloud 的 `out/`（逐会话检查 seq 从 0 连续到 catalog 计数）；伪装对端批次导入后，会话日志落在本机预期的 cwd 目录，556 个事件完整，`working-directory/change` 的路径被重写；测试会话已清理。
 - 单设备无对端时也会完整导出；自定义 `incrementsDir` 的批次落在该目录（harness）。
 - `/sync verify` 在 harness 中核对双方 catalog 通过（一致 2，不同 0，缺失 0）。
@@ -287,5 +329,10 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 - 浏览器实测（headless Chrome，令牌通过 CDP 注入）：无 meta 的页面能重新发现地址并轮询成功；伪造过期 token 时先 403、重新发现后再 200；云朵菜单的排除/恢复会发 POST、更新徽标并显示通知。
 - 桌面应用仍需重启一次才能拿到新的启动注入载荷；桌面窗口内的实际视觉未自动化验证。
 - 尚未在第二台真实 Mac 上验证：首次配对、iCloud 跨机同步延迟、真实工作区重指向。
+- 0.27.0 thread/分支标识：`state.threads`、批次 `threadId`、`branchGroups()`、`/partials.branchGroups` 和客户端会话行「分支 N」徽标。harness 断言自动 fork 的 `threadOf(forkId) === 'session-1'`、双端 `branchGroups()` 一致、三端同 thread 的三条分支都归到同一组；routes 断言 `/partials` 带数组型 `branchGroups`。同点分叉、顺序接力（无 fork）和随机调度收敛已在 `conflict-head-model-sim.mjs` 独立模型验证通过。**DSH 侧仍是线性 Session，没有 thread 折叠视图/事件哈希链**。
+- 0.26.0 冲突自动分叉：`test/harness.mjs` 覆盖双端同一 seq 分叉后自动变成两个会话（原 `session-1` + 确定性 fork id）、双端独立算出同一分支内容与同一组会话 ID、胜者重复扫描不重复建 fork、fork 能继续追加并同步、原会话重挂工作区、状态不再计冲突记录，以及三端同点分叉经多轮同步收敛到同样的三个会话。冲突自动分叉只处理两边日志都完整的情况；`closing` 工作区仍保留旧的冲突阻挡收齐断言。全量 `npm test` 通过。
+- 0.24.0 watcher：`test/watcher.mjs` 在本机临时目录中用真实 `fs.watch(..., { recursive: true })` 验证对端目录写入会触发、自己设备目录写入不会触发、dispose 后停止；覆盖 `isOwnSharedPath()` 的设备文件/冲突/共享 lifecycle 分类、watchRoots 去重、防抖与运行中触发只补跑一次、`engine.sync()` 在运行中排队一次（最后 reason 胜出）、resume 检测（间隔跳变才触发）。`node --check` 通过。**iCloud Drive 在两台真机上的事件送达时间、合并/漏报情况，以及 FSEvents 是否在启动/睡眠恢复后补发，尚未实测**；这正是仍需 24h 兜底和启动/恢复同步的原因。
 - 自动更新：`test/updater.mjs` 离线覆盖 semver 比较、zip 路径穿越/隐藏目录/test 目录/符号链接/重复条目/损坏 zip 拒绝、包名和版本校验、正常安装并保留 `.git`/`test/`、连续升级时删除上一版多余文件、SHA-256 不符和 HTTP 403 时保持原安装并记录错误、无 HMR 时 `installed + alreadyInstalled` 不重复下载、重启后清除 `restartRequired`、HMR 抛错/警告时的状态，以及自动定时器触发和 dispose 停止。`test/routes.mjs` 覆盖 `/partials` 带 `update`、`POST /ops {action:'update'}` 对不可达更新源返回失败并写入 `update.lastError`。真实运行验证：用本地 HTTP 发布源（非 GitHub）在运行中的 DSH 上从 0.16.0 升级到 0.16.1 时，发现由 profile 重载事务内的定时器触发检查会得到 `HMR transactions cannot be nested`（安装成功但停在 restartRequired）；修复后再次以同样方式从 0.16.1 升级到 0.16.2，自动下载、校验、交换目录、`hmr.reconcileProfile()` 重载和状态（`restartRequired: false`、`lastReloadAt` 有值）全部在约 0.75 秒内完成。真实 GitHub 发布源已确认自动检查能读到 latest 元数据；发布后的完整替换流程使用同一 GitHub Release JSON/zip 格式，由本地发布源测试覆盖。
 - pluginVersion 版本门禁：`test/version-gate.mjs` 覆盖设备记录带版本、1.0.0 对 1.1.0 双向暂停（旧侧触发 `updater.check({install:true,reason:'peer'})`，新侧不重复更新、同版本 30 分钟冷却、关闭自动更新时不调用）、门禁期间不写 catalog/ACK、exclude 等写操作返回 `plugin-version-mismatch`、升级到同版本后恢复并清掉错误、更新版本元数据预检和更新版本批次拒绝（不 ACK、不删除 batch、整轮不导出）、缺字段/更旧数据仍可读、非法版本识别。`test/harness.mjs` 的 partial 夹具补了带 `pluginVersion` 的 device 记录，因为 `scanRemote()` 现在只接受同版本设备；`test/routes.mjs` 的 peer-1 device/catalog 夹具写当前 `package.json` 版本。`status()` 新增 `pluginVersion`、`compatibility` 和 peer.pluginVersion，`/partials` 新增 `compatibility`。
+- 同步状态弹窗重排：`PluginStatusDialog` 的 status 分支按「需要处理 / 统计 / 对端设备 / 更新 / 目录」分块；无问题时「需要处理」整块省略，并新增显示 `compatibility`、`lastImportError`、对端 `pluginVersion`/`dormant` 与 `incrementsDir`。只做了 `node --check client.js` 和 `npm test`；实际视觉/交互未做浏览器自动化验证。
+- 1.0.0 新机器空工作区（首个 1.0 发布版本，内容与 0.28.0 候选相同）：`test/harness.mjs` 新增断言——生产者只发布自己的工作区记录、没有会话，新机器 `init()`（`createMissingWorkspaces` 默认 true）会为它创建暂定占位目录并注册工作区，`pendingWorkspaces` 为空；这保证不点同步菜单也能在侧栏看到远端同步工作区。

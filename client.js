@@ -7,6 +7,8 @@ window.__ModuleLoader__.load({
     const zh = {
       badge: '会话未同步完整',
       badgeShort: '未同步完整',
+      branchBadge: '分支 {count}',
+      branchBadgeHint: '同一会话的 {count} 条冲突分支，均可打开使用',
       hover: '未同步完整：本地 {local} 条，对端 {expected} 条',
       title: '该会话尚未同步完整',
       body: '本地已有 {local} 条事件，另一台机器还有 {missing} 条没有到达。继续使用可能让两台机器产生分叉，所以已暂时禁止打开此会话。',
@@ -88,7 +90,7 @@ window.__ModuleLoader__.load({
       statusInbox: '待导入',
       statusCounts: '{sessions} 个会话 · {files} 个文件 · {bytes}',
       statusPartials: '未同步完的会话',
-      statusConflicts: '冲突文件',
+      statusConflicts: '冲突记录',
       statusPending: '待映射工作区',
       statusPeers: '对端设备',
       statusNoPeers: '还没有发现其他设备。',
@@ -97,6 +99,34 @@ window.__ModuleLoader__.load({
       statusProblem: '存在错误',
       statusAttention: '需要处理',
       statusLastError: '最近错误',
+      statusDeviceLine: '本机：{name}（{id}）',
+      statusLastSyncLine: '上次同步：{time}',
+      statusIncrementsDir: '增量目录',
+      statusPeerVersionUnknown: '版本未知',
+      statusPeerDormant: '休眠',
+      statusPeerLastSeen: '最近出现 {time}',
+      statusCompatibilityPaused: '插件版本不一致，已暂停同步',
+      statusCompatibilityPeer: '{name} v{version}（{state}）',
+      statusCompatNewer: '比本机新',
+      statusCompatOlder: '比本机旧',
+      statusCompatUnknown: '版本未知',
+      statusCompatHint: '请把所有设备更新到同一版本后继续。',
+      statusIssueImportError: '导入错误：{error}',
+      statusIssuePartials: '{count} 个会话未同步完整：补齐前无法打开',
+      statusIssueConflicts: '{count} 个冲突记录：运行 /sync 查看详情',
+      statusDisabledNote: '同步已关闭。下面的统计不会继续变化；在插件配置里把 enabled 设为 true 并重新加载插件后恢复。',
+      statusIdleNote: '本次启动后还没有完成第一次同步；完成后这里会显示最新状态。',
+      statusCompatLocal: '本机 v{version}',
+      statusPendingRoot: '缺少目录的工作区会自动创建在 {root}',
+      statusPendingManual: '自动创建已关闭；请用 /sync map <key> <path> 指定本机目录。',
+      statusCloudIcloud: '（iCloud）',
+      statusCloudLocal: '（非 iCloud）',
+      statusIncrementsOther: '（其他存储）',
+      statusUnknown: '未知',
+      statusLocalCounts: '本地 {sessions} 个会话 · {workspaces} 个工作区',
+      updateStatusAutoLine: '自动更新：{summary}',
+      statusUpdateSection: '更新',
+      statusFoldersSection: '目录',
       statusNone: '无',
       statusDisabled: '同步已关闭',
       statusCopyPath: '复制路径',
@@ -128,6 +158,8 @@ window.__ModuleLoader__.load({
     const en = {
       badge: 'Session is not fully synced',
       badgeShort: 'Not fully synced',
+      branchBadge: 'Branches {count}',
+      branchBadgeHint: '{count} conflict branches of the same thread — all usable',
       hover: 'Not fully synced: {local} local / {expected} on peer',
       title: 'This session is not fully synced',
       body: 'This machine has {local} events; {missing} more have not arrived from the other machine. Continuing could fork the two machines, so opening this session is temporarily blocked.',
@@ -209,7 +241,7 @@ window.__ModuleLoader__.load({
       statusInbox: 'Pending import',
       statusCounts: 'sessions: {sessions} · files: {files} · {bytes}',
       statusPartials: 'Sessions still incomplete',
-      statusConflicts: 'Conflict files',
+      statusConflicts: 'Conflict records',
       statusPending: 'Workspaces awaiting a local path',
       statusPeers: 'Peer devices',
       statusNoPeers: 'No other device has been discovered yet.',
@@ -218,6 +250,34 @@ window.__ModuleLoader__.load({
       statusProblem: 'Error',
       statusAttention: 'Needs attention',
       statusLastError: 'Last error',
+      statusDeviceLine: 'This device: {name} ({id})',
+      statusLastSyncLine: 'Last sync: {time}',
+      statusIncrementsDir: 'Increments folder',
+      statusPeerVersionUnknown: 'Version unknown',
+      statusPeerDormant: 'Dormant',
+      statusPeerLastSeen: 'Last seen {time}',
+      statusCompatibilityPaused: 'Plugin versions differ — sync is paused',
+      statusCompatibilityPeer: '{name} v{version} ({state})',
+      statusCompatNewer: 'newer than this device',
+      statusCompatOlder: 'older than this device',
+      statusCompatUnknown: 'version unknown',
+      statusCompatHint: 'Update all devices to the same version to continue.',
+      statusIssueImportError: 'Import error: {error}',
+      statusIssuePartials: 'Incomplete sessions: {count} — cannot open until the remaining events arrive',
+      statusIssueConflicts: 'Conflict records: {count} — run /sync for details',
+      statusDisabledNote: 'Sync is off. The counts below will not change; set enabled: true in the plugin config and reload the plugin to resume.',
+      statusIdleNote: 'The first sync since this launch has not finished yet; this view will update when it does.',
+      statusCompatLocal: 'This device: v{version}',
+      statusPendingRoot: 'Workspaces missing a folder are auto-created under {root}',
+      statusPendingManual: 'Auto-create is off; run /sync map <key> <path> to name a local folder.',
+      statusCloudIcloud: ' (iCloud)',
+      statusCloudLocal: ' (non-iCloud)',
+      statusIncrementsOther: ' (other storage)',
+      statusUnknown: 'unknown',
+      statusLocalCounts: 'Local: {sessions} sessions · {workspaces} workspaces',
+      updateStatusAutoLine: 'Automatic updates: {summary}',
+      statusUpdateSection: 'Update',
+      statusFoldersSection: 'Folders',
       statusNone: 'None',
       statusDisabled: 'Sync is off',
       statusCopyPath: 'Copy path',
@@ -251,6 +311,7 @@ window.__ModuleLoader__.load({
       state: {
         partials: new Map(),
         workspaces: new Map(),
+        branchGroups: new Map(),
         workspaceMenu: null,
         dialog: null,
         pluginError: null,
@@ -305,17 +366,40 @@ window.__ModuleLoader__.load({
 
     function TrailingBadge({ sessionId }) {
       useStore();
-      if (!isPartial(sessionId)) return null;
+      const partial = isPartial(sessionId);
+      const branch = store.state.branchGroups.get(sessionId);
+      if (!partial && branch === undefined) return null;
       const t = translate();
+      const children = [];
+      if (branch !== undefined) {
+        children.push(h('span', {
+          key: 'branch',
+          title: t('branchBadgeHint', { count: branch.count }),
+          'aria-label': t('branchBadgeHint', { count: branch.count }),
+          style: {
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            fontSize: 11, lineHeight: '16px', padding: '0 5px', borderRadius: 8,
+            color: 'var(--dsw-alias-label-secondary, #555555)',
+            background: 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,.06))',
+            flex: 'none',
+          },
+        }, t('branchBadge', { count: branch.count })));
+      }
+      if (partial) {
+        children.push(h('span', {
+          key: 'partial',
+          title: t('badge'),
+          'aria-label': t('badge'),
+          style: {
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            color: 'var(--dsw-alias-state-warn-primary, #d97706)',
+            flex: 'none',
+          },
+        }, h(WarningGlyph, { size: 14 })));
+      }
       return h('span', {
-        title: t('badge'),
-        'aria-label': t('badge'),
-        style: {
-          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-          color: 'var(--dsw-alias-state-warn-primary, #d97706)',
-          marginInlineStart: 4, flex: 'none',
-        },
-      }, h(WarningGlyph, { size: 14 }));
+        style: { display: 'inline-flex', alignItems: 'center', gap: 4, marginInlineStart: 4, flex: 'none' },
+      }, children);
     }
 
     function HoverBadge({ sessionId }) {
@@ -1635,19 +1719,6 @@ window.__ModuleLoader__.load({
       if (dialog === null) return null;
 
       const busy = state.pluginBusy;
-      const rowStyle = {
-        display: 'grid', gridTemplateColumns: '136px minmax(0, 1fr)', gap: 10,
-        padding: '5px 0', fontSize: 13, lineHeight: '19px',
-      };
-      const labelStyle = { color: 'var(--dsw-alias-label-secondary, #555555)' };
-      const valueStyle = {
-        color: 'var(--dsw-alias-label-primary, #111111)',
-        overflowWrap: 'anywhere',
-      };
-      const row = (label, value) => h('div', { style: rowStyle },
-        h('span', { style: labelStyle }, label),
-        h('div', { style: valueStyle }, value));
-
       let title = t('statusTitle');
       let badge = null;
       let body = null;
@@ -1662,32 +1733,191 @@ window.__ModuleLoader__.load({
         const pending = Array.isArray(status?.pendingWorkspaces) ? status.pendingWorkspaces : [];
         const partials = Array.isArray(status?.partialSessions) ? status.partialSessions : [];
         const conflicts = Number.isFinite(status?.conflicts) ? status.conflicts : 0;
+        const compatibility = status?.compatibility ?? null;
+        const incompatible = Array.isArray(compatibility?.peers) ? compatibility.peers : [];
         const update = status?.update ?? null;
+        const compatibilityIssue = compatibility !== null && compatibility.ok === false;
+        const importError = typeof status?.lastImportError === 'string' && status.lastImportError !== '';
         // A clean last error does not mean nothing needs attention: unresolved
-        // conflicts, incomplete sessions, or unmapped workspaces do too.
-        const attention = conflicts > 0 || partials.length > 0 || pending.length > 0;
+        // conflicts, incomplete sessions, unmapped workspaces, a version
+        // mismatch, or a failed import do too.
+        const attention = conflicts > 0 || partials.length > 0 || pending.length > 0
+          || compatibilityIssue || importError;
         // A first run that has not completed yet is not a healthy state.
         const idle = status?.lastSyncAt == null && !problem && !attention;
+        const secondary = 'var(--dsw-alias-label-secondary, #555555)';
         title = t('statusTitle');
+        const badgeColor = !enabled || problem || attention
+          ? 'var(--dsw-alias-state-warn-primary, #d97706)'
+          : idle
+            ? 'var(--dsw-alias-label-tertiary, #8a8a8a)'
+            : 'var(--dsw-alias-state-success-primary, #16a34a)';
         badge = h('span', {
+          style:
+            { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--dsw-alias-label-primary, #111111)' },
+        },
+          h('span', {
+            'aria-hidden': true,
+            style: { width: 7, height: 7, borderRadius: '50%', flex: 'none', background: badgeColor },
+          }),
+          !enabled
+            ? t('statusDisabled')
+            : problem ? t('statusProblem') : attention ? t('statusAttention')
+              : idle ? t('statusNever') : t('statusHealthy'));
+        const stateNotice = !enabled
+          ? h('div', { style: { fontSize: 12, lineHeight: '18px', color: secondary } }, t('statusDisabledNote'))
+          : idle
+            ? h('div', { style: { fontSize: 12, lineHeight: '18px', color: secondary } }, t('statusIdleNote'))
+            : null;
+
+        const issues = [];
+        if (compatibilityIssue) {
+          issues.push(h('div', { key: 'compatibility', style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            h('div', { style: { fontWeight: 600 } }, t('statusCompatibilityPaused')),
+            h('div', { style: { fontSize: 12, color: secondary } }, t('statusCompatLocal', {
+              version: compatibility.localVersion ?? status?.pluginVersion ?? '?',
+            })),
+            incompatible.map((peer, index) => h('div', {
+              key: peer.id ?? index,
+              style: { fontSize: 12, color: secondary },
+            }, t('statusCompatibilityPeer', {
+              name: peer.name ?? peer.id ?? '—',
+              version: peer.pluginVersion ?? '?',
+              state: peer.status === 'newer'
+                ? t('statusCompatNewer')
+                : peer.status === 'older' ? t('statusCompatOlder') : t('statusCompatUnknown'),
+            }))),
+            h('div', { style: { fontSize: 12, color: secondary } }, t('statusCompatHint')),
+          ));
+        } else if (problem) {
+          issues.push(h('div', { key: 'error', style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+            h('div', { style: { fontWeight: 600 } }, t('statusLastError')),
+            h('div', { style: { overflowWrap: 'anywhere' } }, status.lastError),
+          ));
+        }
+        if (importError) {
+          issues.push(h('div', { key: 'import' }, t('statusIssueImportError', { error: status.lastImportError })));
+        }
+        if (partials.length > 0) {
+          issues.push(h('div', { key: 'partials' }, t('statusIssuePartials', { count: partials.length })));
+        }
+        if (conflicts > 0) {
+          issues.push(h('div', { key: 'conflicts' }, t('statusIssueConflicts', { count: conflicts })));
+        }
+        if (pending.length > 0) {
+          const pendingChildren = pending.map((workspace, index) => h('div', {
+            key: workspace.key ?? index,
+            style: { fontSize: 12, color: secondary },
+          }, `${workspace.title ?? workspace.key ?? ''} → ${workspace.remotePath ?? ''}`));
+          if (status?.createMissingWorkspaces === false) {
+            pendingChildren.push(h('div', {
+              key: 'pending-manual', style: { fontSize: 12, color: secondary },
+            }, t('statusPendingManual')));
+          } else if (typeof status?.workspaceRoot === 'string' && status.workspaceRoot !== '') {
+            pendingChildren.push(h('div', {
+              key: 'pending-root', style: { fontSize: 12, color: secondary },
+            }, t('statusPendingRoot', { root: status.workspaceRoot })));
+          }
+          issues.push(h('div', { key: 'pending', style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+            h('div', { style: { fontWeight: 600 } }, t('statusPending')),
+            pendingChildren,
+          ));
+        }
+        const attentionSection = issues.length === 0 ? null : h('section', {
           style: {
-            display: 'inline-flex', alignItems: 'center', gap: 5,
-            fontSize: 12, color: !enabled || problem || attention
-              ? 'var(--dsw-alias-state-warn-primary, #d97706)'
-              : idle
-                ? 'var(--dsw-alias-label-tertiary, #8a8a8a)'
-                : 'var(--dsw-alias-state-success-primary, #16a34a)',
+            display: 'flex', flexDirection: 'column', gap: 6,
+            minWidth: 0, overflowWrap: 'anywhere',
+            padding: '10px 12px',
+            borderRadius: 'var(--dsw-radius-md, 12px)',
+            border: '1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 35%, transparent)',
+            background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 6%, var(--dsw-alias-bg-layer-1, #ffffff))',
           },
-        }, !enabled
-          ? t('statusDisabled')
-          : problem ? t('statusProblem') : attention ? t('statusAttention')
-            : idle ? t('statusNever') : t('statusHealthy'));
-        body = h('div', null,
-          row(t('statusDevice'), `${status?.deviceName ?? '—'}  ·  ${status?.deviceId ?? '—'}`),
-          row(t('updateStatusVersion'), `v${update?.currentVersion ?? '—'}`),
-          row(t('updateStatusAuto'), updateSummaryText(update, t)),
-          row(t('statusSyncDir'), h('div', null,
-            h('div', null, `${status?.syncDir ?? '—'}${status?.cloud === true ? '  (iCloud)' : ''}`),
+        },
+          h('h3', {
+            style: { margin: 0, fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-primary, #111111)' },
+          }, t('statusAttention')),
+          issues,
+        );
+
+        const stat = (label, value) => h('div', {
+          style: {
+            minWidth: 0, padding: '8px 10px',
+            border: '1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08))',
+            borderRadius: 'var(--dsw-radius-md, 12px)',
+            background: 'var(--dsw-alias-card-fill, rgba(0,0,0,.03))',
+          },
+        },
+          h('div', { style: { fontSize: 11, lineHeight: '16px', color: secondary } }, label),
+          h('div', { style: { fontSize: 13, lineHeight: '19px', overflowWrap: 'anywhere' } }, value));
+        const stats = h('div', {
+          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 },
+        },
+          stat(t('statusOutbox'), t('statusCounts', {
+            sessions: outbox.sessions ?? 0,
+            files: outbox.files ?? 0,
+            bytes: formatBytes(outbox.bytes ?? 0),
+          })),
+          stat(t('statusInbox'), t('statusCounts', {
+            sessions: inbox.sessions ?? 0,
+            files: inbox.files ?? 0,
+            bytes: formatBytes(inbox.bytes ?? 0),
+          })),
+          stat(t('statusPartials'), String(partials.length)),
+          stat(t('statusConflicts'), String(conflicts)),
+        );
+
+        const peerRows = peers.length === 0
+          ? h('div', { style: { fontSize: 12, color: secondary } }, t('statusNoPeers'))
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            peers.map((peer, index) => h('div', {
+              key: peer.id ?? index,
+              style: {
+                display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap',
+                fontSize: 13, lineHeight: '20px',
+              },
+            },
+              h('span', { style: { fontWeight: 500 } }, peer.name ?? peer.id ?? '—'),
+              h('span', {
+                style: {
+                  fontSize: 11, lineHeight: '16px', color: secondary,
+                  border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))',
+                  borderRadius: 6, padding: '0 5px',
+                },
+              }, typeof peer.pluginVersion === 'string' && peer.pluginVersion !== ''
+                ? `v${peer.pluginVersion}`
+                : t('statusPeerVersionUnknown')),
+              peer.dormant === true
+                ? h('span', { style: { fontSize: 11, color: secondary } }, t('statusPeerDormant'))
+                : null,
+              h('span', { style: { marginLeft: 'auto', fontSize: 12, color: secondary } },
+                t('statusPeerLastSeen', {
+                  time: typeof peer.lastSeenAt === 'string' && peer.lastSeenAt !== ''
+                    ? formatTime(peer.lastSeenAt) : t('statusUnknown'),
+                })),
+            )));
+
+        const section = (label, content) => h('section', {
+          style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
+        },
+          h('h3', {
+            style: { margin: 0, fontSize: 12, fontWeight: 600, color: secondary },
+          }, label),
+          content);
+
+        const updateSection = section(t('statusUpdateSection'), h('div', {
+          style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, lineHeight: '18px' },
+        },
+          h('div', null, `${t('updateStatusVersion')} v${status?.pluginVersion ?? update?.currentVersion ?? '—'}`),
+          h('div', { style: { color: secondary } }, t('updateStatusAutoLine', { summary: updateSummaryText(update, t) })),
+        ));
+
+        const foldersSection = section(t('statusFoldersSection'), h('div', {
+          style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, lineHeight: '18px' },
+        },
+          h('div', null,
+            h('div', { style: { color: secondary } }, t('statusSyncDir')),
+            h('div', { style: { overflowWrap: 'anywhere' } },
+              `${status?.syncDir ?? '—'}${status?.cloud === true ? t('statusCloudIcloud') : t('statusCloudLocal')}`),
             h('button', {
               type: 'button',
               disabled: busy !== null,
@@ -1699,30 +1929,44 @@ window.__ModuleLoader__.load({
                 fontFamily: 'inherit', fontSize: 12, opacity: busy === null ? 1 : 0.5,
               },
             }, t('statusCopyPath')),
-          )),
-          row(t('statusLastSync'), formatTime(status?.lastSyncAt)),
-          row(t('statusOutbox'), t('statusCounts', {
-            sessions: outbox.sessions ?? 0,
-            files: outbox.files ?? 0,
-            bytes: formatBytes(outbox.bytes ?? 0),
+          ),
+          h('div', null,
+            h('div', { style: { color: secondary } }, t('statusIncrementsDir')),
+            h('div', { style: { overflowWrap: 'anywhere' } },
+              `${status?.incrementsDir ?? '—'}${status?.incrementsCloud === true ? t('statusCloudIcloud') : t('statusIncrementsOther')}`),
+          ),
+        ));
+
+        const meta = h('div', {
+          style: {
+            display: 'flex', flexWrap: 'wrap', gap: '2px 12px',
+            fontSize: 12, lineHeight: '18px', color: secondary,
+          },
+        },
+          h('span', null, t('statusDeviceLine', {
+            name: status?.deviceName ?? '—',
+            id: status?.deviceId ?? '—',
           })),
-          row(t('statusInbox'), t('statusCounts', {
-            sessions: inbox.sessions ?? 0,
-            files: inbox.files ?? 0,
-            bytes: formatBytes(inbox.bytes ?? 0),
+          h('span', null, t('statusLastSyncLine', { time: formatTime(status?.lastSyncAt) })),
+          h('span', null, t('statusLocalCounts', {
+            sessions: status?.localSessions ?? 0,
+            workspaces: status?.localWorkspaces ?? 0,
           })),
-          row(t('statusPartials'), String(partials.length)),
-          row(t('statusConflicts'), String(conflicts)),
-          row(t('statusPending'), pending.length === 0 ? t('statusNone') : h('div', null,
-            pending.map((workspace, index) => h('div', { key: workspace.key ?? index },
-              `${workspace.title ?? workspace.key ?? ''} → ${workspace.remotePath ?? ''}`)))),
-          row(t('statusPeers'), peers.length === 0 ? t('statusNoPeers') : h('div', null,
-            peers.map((peer, index) => h('div', { key: peer.id ?? index },
-              t('statusPeerLine', {
-                name: peer.name ?? peer.id ?? '',
-                time: formatTime(peer.lastSeenAt),
-              }))))),
-          row(t('statusLastError'), status?.lastError ?? t('statusNone')),
+        );
+
+        body = h('div', {
+          style: {
+            display: 'flex', flexDirection: 'column', gap: 14,
+            minWidth: 0, overflowWrap: 'anywhere',
+          },
+        },
+          meta,
+          stateNotice,
+          attentionSection,
+          stats,
+          section(t('statusPeers'), peerRows),
+          updateSection,
+          foldersSection,
         );
       } else if (dialog.kind === 'verify') {
         const result = dialog.result;
@@ -2006,13 +2250,22 @@ window.__ModuleLoader__.load({
           for (const item of data?.workspaces ?? []) {
             if (typeof item?.workspaceId === 'string') workspaces.set(item.workspaceId, item);
           }
+          const branchGroups = new Map();
+          for (const group of data?.branchGroups ?? []) {
+            if (!Array.isArray(group?.sessionIds) || group.sessionIds.length < 2) continue;
+            for (const sessionId of group.sessionIds) {
+              if (typeof sessionId === 'string') {
+                branchGroups.set(sessionId, { threadId: group.threadId, count: group.sessionIds.length });
+              }
+            }
+          }
           const health = {
             enabled: data?.enabled !== false,
             lastError: typeof data?.lastError === 'string' ? data.lastError : null,
             lastSyncAt: typeof data?.lastSyncAt === 'string' ? data.lastSyncAt : null,
           };
           store.set({
-            partials, workspaces, health, ready: true, error: null,
+            partials, workspaces, branchGroups, health, ready: true, error: null,
             update: data?.update ?? null,
           });
           scheduleDecorate();

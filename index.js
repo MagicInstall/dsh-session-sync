@@ -10,6 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SyncEngine } from './lib/engine.js'
 import { UpdateManager } from './lib/updater.js'
+import { createResumeDetector, createSyncWatcher } from './lib/watcher.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE_META = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
@@ -67,7 +68,17 @@ export function apply(ctx, config) {
   }
 
   const engine = new SyncEngine({ ctx, config, log, pluginVersion: PACKAGE_META.version })
-  ctx.effect(() => () => engine.dispose())
+  let stopWatcher = () => {}
+  let stopResumeDetector = () => {}
+  let disposed = false
+  ctx.effect(() => () => {
+    disposed = true
+    stopWatcher()
+    stopWatcher = () => {}
+    stopResumeDetector()
+    stopResumeDetector = () => {}
+    engine.dispose()
+  })
 
   const updater = new UpdateManager({
     packageDir: HERE,
@@ -83,16 +94,36 @@ export function apply(ctx, config) {
 
   const autoSyncMs = Number.isFinite(engine.config.autoSyncMs) && engine.config.autoSyncMs > 0
     ? engine.config.autoSyncMs
-    : 180_000
+    : 86_400_000
 
-  const timer = setInterval(() => {
+  const runFallbackSync = () => {
     void engine.sync('interval').catch((error) => {
       engine.lastError = error?.message ?? String(error)
       log('warn', `interval sync failed: ${engine.lastError}`)
     })
-  }, autoSyncMs)
-  if (typeof timer.unref === 'function') timer.unref()
-  ctx.effect(() => () => clearInterval(timer))
+  }
+  let fallbackTimer = null
+  let fallbackIntervalMs = 0
+  const armFallbackTimer = (ms) => {
+    if (fallbackTimer !== null) clearInterval(fallbackTimer)
+    fallbackIntervalMs = ms
+    fallbackTimer = setInterval(runFallbackSync, ms)
+    if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref()
+  }
+  armFallbackTimer(autoSyncMs)
+  ctx.effect(() => () => {
+    if (fallbackTimer !== null) clearInterval(fallbackTimer)
+    fallbackTimer = null
+  })
+
+  // If the watcher cannot run (EMFILE, filesystem error), fall back to the
+  // old short interval automatically instead of waiting a whole day.
+  const WATCH_FAILURE_FALLBACK_MS = 5 * 60_000
+  const onWatchError = () => {
+    if (fallbackIntervalMs > WATCH_FAILURE_FALLBACK_MS) {
+      armFallbackTimer(WATCH_FAILURE_FALLBACK_MS)
+    }
+  }
 
   ctx.effect(() => ctx.on('session/flush', () => {
     engine.scheduleFlushSync()
@@ -285,6 +316,7 @@ export function apply(ctx, config) {
             // establishes the state file for the second.
             const partials = await engine.computePartialSessions()
             const workspaces = await engine.workspaceSyncStates()
+            const branchGroups = await engine.branchGroups()
             const update = await updater.status()
             const compatibility = await engine.compatibilityReport()
             // The sidebar footer entry needs a health summary from the same
@@ -300,6 +332,7 @@ export function apply(ctx, config) {
                 : null,
               partials,
               workspaces,
+              branchGroups,
               update,
               compatibility,
             })
@@ -455,8 +488,47 @@ export function apply(ctx, config) {
     return Promise.resolve({ kind: 'reject' })
   }))
 
+  const startWatchers = () => {
+    if (disposed) return
+    if (engine.config.watch !== false) {
+      const watchDebounceMs = Number.isFinite(engine.config.watchDebounceMs) && engine.config.watchDebounceMs > 0
+        ? engine.config.watchDebounceMs
+        : 1_000
+      const watcher = createSyncWatcher({
+        syncDir: engine.syncDir,
+        incrementsDir: engine.incrementsDir,
+        getDeviceId: () => engine.me,
+        run: () => engine.sync('watch'),
+        debounceMs: watchDebounceMs,
+        log,
+        onError: (error) => {
+          engine.lastError = error?.message ?? String(error)
+          log('warn', `watch sync failed: ${engine.lastError}`)
+        },
+        onWatchError,
+      })
+      const active = watcher.start()
+      stopWatcher = () => watcher.dispose()
+      if (active > 0) log('info', `watching shared folder for changes: ${engine.syncDir}`)
+      else log('warn', 'no shared folder watcher is active; using the fallback interval')
+    }
+    stopResumeDetector = createResumeDetector({
+      onResume: () => {
+        log('info', 'system resume detected; syncing')
+        void engine.sync('resume').catch((error) => {
+          engine.lastError = error?.message ?? String(error)
+          log('warn', `resume sync failed: ${engine.lastError}`)
+        })
+      },
+    })
+  }
+
   void engine.init().then(() => {
     log('info', `ready: ${engine.syncDir}`)
+    if (disposed) return undefined
+    // Install the watcher before the startup pass so a change that arrives
+    // while that pass is scanning is queued rather than missed.
+    startWatchers()
     return engine.sync('startup')
   }).catch((error) => {
     engine.lastError = error?.message ?? String(error)
