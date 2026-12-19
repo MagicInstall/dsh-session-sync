@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, promises as fsp } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { SyncEngine } from '../lib/engine.js'
+import { PROTOCOL_VERSION, SyncEngine } from '../lib/engine.js'
 import { packBatch, unpackBatch, writeFileAtomic, safeSegment, batchName, pathExists } from '../lib/store.js'
 
 const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-sync-test-'))
@@ -425,6 +425,7 @@ await writeFileAtomic(
     name: 'Peer Part',
     lastSeenAt: new Date().toISOString(),
     pluginVersion: '0.0.0',
+    protocolVersion: PROTOCOL_VERSION,
   }, null, 2)}\n`,
 )
 const partialBase = {
@@ -2298,6 +2299,82 @@ await arcB.sync('arc-b-rejoin')
 assert.equal(pArcB.sessions.get('arc-1')?.events.length, 1)
 assert.equal(rArcB.archivedSessionIds.includes('arc-1'), false, 'the newer unarchive decision must win after re-import')
 console.log('purge archive unarchive LWW ok')
+
+
+// ── protocol bump while one device is offline, then it catches up ─────────
+// A and B switch to protocol 2 and continue syncing; C is still protocol 1
+// (with a fresh lease, not dormant). New-protocol peers ignore C, reclaim
+// batches among themselves, and must fully resend when C finally upgrades.
+{
+  const sharedPV = path.join(root, 'shared-protocol-upgrade')
+  const pvA = path.join(root, 'pv-a'), pvB = path.join(root, 'pv-b'), pvC = path.join(root, 'pv-c')
+  for (const dir of [pvA, pvB, pvC]) await fsp.mkdir(dir, { recursive: true })
+  const pPVA = new FakePersistence(), rPVA = new FakeRegistry()
+  const pPVB = new FakePersistence(), rPVB = new FakeRegistry()
+  const pPVC = new FakePersistence(), rPVC = new FakeRegistry()
+  await rPVA.create(pvA, 'Protocol Project')
+  await rPVB.create(pvB, 'Protocol Project')
+  await rPVC.create(pvC, 'Protocol Project')
+  const pva = new SyncEngine({
+    ctx: makeCtx(pPVA, rPVA),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pv-a'), syncDir: sharedPV, deviceName: 'PVA' },
+    log, protocolVersion: 1,
+  })
+  const pvb = new SyncEngine({
+    ctx: makeCtx(pPVB, rPVB),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pv-b'), syncDir: sharedPV, deviceName: 'PVB' },
+    log, protocolVersion: 1,
+  })
+  const pvc = new SyncEngine({
+    ctx: makeCtx(pPVC, rPVC),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pv-c'), syncDir: sharedPV, deviceName: 'PVC' },
+    log, protocolVersion: 1,
+  })
+  await pva.init(); await pvb.init(); await pvc.init()
+  pPVA.addSession('pv-1', pvA, [{ type: 'user/message', text: 'base' }])
+  await pva.sync('pv-a-base')
+  await pvb.sync('pv-b-base')
+  await pvc.sync('pv-c-base')
+  assert.equal(pPVB.sessions.get('pv-1').events.length, 1)
+  assert.equal(pPVC.sessions.get('pv-1').events.length, 1)
+  await pva.sync('pv-a-gc-base')
+  assert.ok(pva.state.gcRemoved > 0, 'A must reclaim the initial batch after B/C acks')
+  assert.equal((await pva.outboxStats()).files, 0)
+
+  // A and B switch to protocol 2; C is offline with its protocol-1 record.
+  pva.protocolVersion = 2; pvb.protocolVersion = 2
+  pPVA.appendEvents('pv-1', [{ type: 'user/message', text: 'new protocol' }])
+  await pva.sync('pv-a-newproto')
+  await pvb.sync('pv-b-newproto')
+  assert.equal(pPVB.sessions.get('pv-1').events.length, 2)
+  await pva.sync('pv-a-newproto-2')
+  // A's batch is delivered to (and acked by) the same-protocol peer B, then reclaimed.
+  assert.equal(pva.state.knownPeers.includes(pvb.state.deviceId), true)
+  assert.equal(pva.state.knownPeers.includes(pvc.state.deviceId), false)
+  assert.equal((await pva.outboxStats()).files, 0)
+
+  // C returns still speaking protocol 1: it pauses itself, so its old record
+  // stays in iCloud but it neither writes nor consumes data.
+  const cBlocked = await pvc.sync('pv-c-old')
+  assert.equal(cBlocked.skipped, 'protocol-version-mismatch')
+  assert.match(pvc.lastError, /插件协议版本不兼容/u)
+  assert.equal(pPVC.sessions.get('pv-1').events.length, 1)
+
+  // C upgrades to protocol 2. A sees the formerly-ignored peer as new again
+  // (knownPeers dropped it) and forceFull resends from seq 0 since gcRemoved>0.
+  pvc.protocolVersion = 2
+  const cUp = await pvc.sync('pv-c-upgraded')
+  assert.equal(cUp.skipped, undefined)
+  await pva.sync('pv-a-sees-c')
+  await pvc.sync('pv-c-catchup')
+  assert.equal(pPVC.sessions.get('pv-1').events.length, 2)
+  assert.equal(pva.state.knownPeers.includes(pvc.state.deviceId), true)
+
+  // C's ACK lets A reclaim the re-sent batch; nothing blocks on the old protocol.
+  await pva.sync('pv-a-final-gc')
+  assert.equal((await pva.outboxStats()).files, 0)
+  console.log('protocol upgrade offline peer catch-up + reclaim ok')
+}
 
 console.log('logs', logs.slice(-6))
 console.log('OK')

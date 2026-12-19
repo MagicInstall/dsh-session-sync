@@ -1,16 +1,19 @@
 /**
- * pluginVersion compatibility gate tests.
+ * protocolVersion compatibility gate tests.
  *
- * A mismatched active peer pauses shared data work on both sides. A newer peer
- * triggers one update check (with a cooldown); newer-version data is refused
- * even when its device record still looks compatible (iCloud file ordering).
- * Data from older plugin versions stays readable.
+ * - pluginVersion differences with the same protocol never pause syncing.
+ *   They are only an update hint and may trigger an update check.
+ * - A peer on a newer protocol blocks this device; a peer on an older protocol
+ *   is ignored by this device and cannot block it.
+ * - Shared documents from a newer protocol are refused (metadata preflight and
+ *   batch reads) without ACK/delete; older-protocol and legacy documents stay
+ *   readable.
  */
 import assert from 'node:assert/strict'
 import { promises as fsp } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { SyncEngine } from '../lib/engine.js'
+import { PROTOCOL_VERSION, SyncEngine } from '../lib/engine.js'
 import { batchName, packBatch, safeSegment, writeFileAtomic } from '../lib/store.js'
 
 const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-sync-version-gate-'))
@@ -33,14 +36,20 @@ function makeCtx() {
   }
 }
 
-function makeEngine(name, version, shared, updater) {
+function makeEngine(name, version, shared, options = {}) {
   const engine = new SyncEngine({
     ctx: makeCtx(),
-    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, `state-${name}`), syncDir: shared, deviceName: name },
+    config: {
+      defaultWorkspaceClosed: false,
+      stateDir: path.join(root, `state-${name}`),
+      syncDir: shared,
+      deviceName: name,
+    },
     log: () => {},
     pluginVersion: version,
+    protocolVersion: options.protocolVersion ?? PROTOCOL_VERSION,
   })
-  if (updater !== undefined) engine.updater = updater
+  if (options.updater !== undefined) engine.updater = options.updater
   return engine
 }
 
@@ -63,151 +72,211 @@ async function readDevice(shared, engine) {
   ))
 }
 
-/* ------------------------------------------------------------------ */
-/* device records carry pluginVersion; mismatch pauses both sides      */
-/* ------------------------------------------------------------------ */
-{
-  const shared = path.join(root, 'shared-mismatch')
-  const old = makeEngine('old', '1.0.0', shared)
-  await old.init()
-  await old.sync('baseline')
-  assert.equal((await readDevice(shared, old)).pluginVersion, '1.0.0')
-  const oldId = safeSegment(old.state.deviceId)
-  const exclusionsDoc = JSON.parse(
-    await fsp.readFile(path.join(shared, 'meta', 'exclusions', `${oldId}.json`), 'utf8'),
+async function writeDeviceRecord(shared, { id, name, pluginVersion = '1.0.0', protocolVersion = PROTOCOL_VERSION }) {
+  await writeFileAtomic(
+    path.join(shared, 'meta', 'devices', `${safeSegment(id)}.json`),
+    `${JSON.stringify({
+      v: 1, id, name, pluginVersion, protocolVersion,
+      lastSeenAt: new Date().toISOString(),
+    })}\n`,
   )
-  assert.equal(exclusionsDoc.pluginVersion, '1.0.0')
-  const catalogDoc = JSON.parse(
-    await fsp.readFile(path.join(shared, 'meta', 'catalog', `${oldId}.json`), 'utf8'),
-  )
-  assert.equal(catalogDoc.pluginVersion, '1.0.0')
-  const baselineOut = await listDir(path.join(shared, 'out', safeSegment(old.state.deviceId)))
-  assert.equal(baselineOut.length, 0)
-
-  const newer = makeEngine('newer', '1.1.0', shared, fakeUpdater())
-  await newer.init()
-  assert.match(newer.lastError, /插件版本不一致，已暂停同步/u)
-  assert.equal(newer.updater.calls.length, 0, 'a newer side waits instead of updating again')
-  const blockedSync = await newer.sync('blocked')
-  assert.equal(blockedSync.skipped, 'plugin-version-mismatch')
-  assert.equal(newer.updater.calls.length, 0)
-
-  const reportFromNewer = await newer.compatibilityReport()
-  assert.equal(reportFromNewer.ok, false)
-  assert.equal(reportFromNewer.localVersion, '1.1.0')
-  assert.deepEqual(reportFromNewer.peers.map(peer => peer.status), ['older'])
-  const reportFromOld = await old.compatibilityReport()
-  assert.equal(reportFromOld.ok, false)
-  assert.deepEqual(reportFromOld.peers.map(peer => peer.status), ['newer'])
-
-  // The old side sees the newer peer and triggers its own update check.
-  old.updater = fakeUpdater()
-  const oldBlocked = await old.sync('blocked')
-  assert.equal(oldBlocked.skipped, 'plugin-version-mismatch')
-  assert.equal(old.updater.calls.length, 1)
-  assert.deepEqual(old.updater.calls[0], { install: true, reason: 'peer' })
-  await old.sync('blocked-again')
-  assert.equal(old.updater.calls.length, 1, 'cooldown prevents a check on every sync')
-
-  // No catalog/ack/workspace writes happened while blocked.
-  const catalogDir = path.join(shared, 'meta', 'catalog')
-  const catalogs = await listDir(catalogDir)
-  assert.equal(catalogs.some(name => name === `${safeSegment(newer.state.deviceId)}.json`), false)
-
-  // User mutations that write shared metadata are refused too.
-  const refused = await newer.setWorkspaceExcluded('anything', true)
-  assert.equal(refused.ok, false)
-  assert.equal(refused.code, 'plugin-version-mismatch')
-
-  // After the old side updates (simulated by the loaded version changing),
-  // the next pass writes its v1.1.0 device record and sync succeeds both ways.
-  old.pluginVersion = '1.1.0'
-  const recovered = await old.sync('after-update')
-  assert.notEqual(recovered.skipped, 'plugin-version-mismatch')
-  assert.equal(old.lastError, null)
-  assert.equal((await readDevice(shared, old)).pluginVersion, '1.1.0')
-  assert.equal((await old.compatibilityReport()).ok, true)
-  assert.equal((await newer.compatibilityReport()).ok, true)
 }
 
 /* ------------------------------------------------------------------ */
-/* autoUpdate: false shows the state but never calls the updater       */
+/* same protocol, different pluginVersion: sync continues normally     */
+/* ------------------------------------------------------------------ */
+{
+  const shared = path.join(root, 'shared-compatible')
+  const old = makeEngine('older', '1.0.0', shared, { updater: fakeUpdater() })
+  await old.init()
+  await old.sync('baseline')
+  const oldDevice = await readDevice(shared, old)
+  assert.equal(oldDevice.pluginVersion, '1.0.0')
+  assert.equal(oldDevice.protocolVersion, PROTOCOL_VERSION)
+  const oldId = safeSegment(old.state.deviceId)
+  const exclusions = JSON.parse(await fsp.readFile(
+    path.join(shared, 'meta', 'exclusions', `${oldId}.json`), 'utf8',
+  ))
+  assert.equal(exclusions.protocolVersion, PROTOCOL_VERSION)
+  const catalog = JSON.parse(await fsp.readFile(
+    path.join(shared, 'meta', 'catalog', `${oldId}.json`), 'utf8',
+  ))
+  assert.equal(catalog.protocolVersion, PROTOCOL_VERSION)
+
+  const newer = makeEngine('newer', '1.1.0', shared, { updater: fakeUpdater() })
+  await newer.init()
+  assert.equal(newer.lastError, null, 'a pluginVersion-only difference must not pause sync')
+  assert.equal(newer.updater.calls.length, 0, 'an older peer is not an update hint')
+
+  const newerReport = await newer.compatibilityReport()
+  assert.equal(newerReport.ok, true)
+  assert.deepEqual(newerReport.peers, [])
+  assert.deepEqual(newerReport.ignored, [])
+  assert.equal(newerReport.updateHint, null)
+
+  const newSync = await newer.sync('same-protocol')
+  assert.equal(newSync.skipped, undefined, 'same-protocol peers must still sync')
+  assert.equal(newer.lastError, null)
+
+  // The older plugin sees a newer pluginVersion as an update hint only.
+  const oldSync = await old.sync('same-protocol')
+  assert.equal(oldSync.skipped, undefined)
+  assert.equal(old.lastError, null)
+  assert.equal(old.updater.calls.length, 1)
+  assert.deepEqual(old.updater.calls[0], { install: true, reason: 'peer' })
+  assert.equal((await old.compatibilityReport()).updateHint, '1.1.0')
+  await old.sync('same-protocol-again')
+  assert.equal(old.updater.calls.length, 1, 'the update hint is cooled down')
+}
+
+/* ------------------------------------------------------------------ */
+/* protocol mismatch is directional                                    */
+/* ------------------------------------------------------------------ */
+{
+  const shared = path.join(root, 'shared-protocol-mismatch')
+  const old = makeEngine('proto-old', '1.0.0', shared, { updater: fakeUpdater() })
+  await old.init()
+  await old.sync('baseline')
+  const oldId = safeSegment(old.state.deviceId)
+
+  const newer = makeEngine('proto-new', '1.1.0', shared, {
+    protocolVersion: PROTOCOL_VERSION + 1,
+    updater: fakeUpdater(),
+  })
+  await newer.init()
+  assert.equal(newer.lastError, null, 'a newer protocol does not block itself')
+  const newReport = await newer.compatibilityReport()
+  assert.equal(newReport.ok, true, 'a newer protocol ignores older-protocol peers')
+  assert.deepEqual(newReport.peers, [])
+  assert.deepEqual(newReport.ignored.map(peer => peer.id), [old.state.deviceId])
+  assert.equal(newReport.ignored[0].status, 'older')
+  assert.equal(newReport.localProtocolVersion, PROTOCOL_VERSION + 1)
+
+  const newSync = await newer.sync('newer-protocol')
+  assert.equal(newSync.skipped, undefined)
+  assert.equal(newer.lastError, null)
+  assert.equal(newer.state.knownPeers.includes(old.state.deviceId), false,
+    'older-protocol peers leave the quorum until they update')
+  assert.equal(newer.updater.calls.length, 0)
+
+  // A second new-protocol device syncs with the first while the old peer is
+  // still present in iCloud: newcomers form their own quorum.
+  const newer2 = makeEngine('proto-new2', '1.1.0', shared, {
+    protocolVersion: PROTOCOL_VERSION + 1,
+    updater: fakeUpdater(),
+  })
+  await newer2.init()
+  const secondSync = await newer2.sync('newer-protocol-2')
+  assert.equal(secondSync.skipped, undefined)
+  assert.equal(newer2.lastError, null)
+  assert.equal(newer2.state.knownPeers.includes(newer.state.deviceId), true)
+  assert.equal(newer2.state.knownPeers.includes(old.state.deviceId), false)
+
+  // The old-protocol device pauses and is told to update.
+  const oldReport = await old.compatibilityReport()
+  assert.equal(oldReport.ok, false)
+  assert.deepEqual(
+    oldReport.peers.map(peer => peer.id).sort(),
+    [newer.state.deviceId, newer2.state.deviceId].sort(),
+  )
+  assert.ok(oldReport.peers.every(peer => peer.status === 'newer'))
+  assert.ok(oldReport.peers.every(peer => peer.protocolVersion === PROTOCOL_VERSION + 1))
+  const blocked = await old.sync('old-protocol')
+  assert.equal(blocked.skipped, 'protocol-version-mismatch')
+  assert.match(old.lastError, /插件协议版本不兼容，已暂停同步/u)
+  assert.equal(old.updater.calls.length, 1)
+  assert.equal(old.updater.calls[0].reason, 'peer')
+  await old.sync('old-protocol-again')
+  assert.equal(old.updater.calls.length, 1, 'same peer version is paused but not re-fetched each pass')
+
+  // Updating the old side to the new protocol lets both sides sync again.
+  old.protocolVersion = PROTOCOL_VERSION + 1
+  const recovered = await old.sync('after-protocol-upgrade')
+  assert.equal(recovered.skipped, undefined)
+  assert.equal(old.lastError, null)
+  assert.equal((await readDevice(shared, old)).protocolVersion, PROTOCOL_VERSION + 1)
+  assert.equal((await old.compatibilityReport()).ok, true)
+  assert.equal((await newer.compatibilityReport()).ok, true)
+  assert.ok(oldId.length > 0)
+}
+
+/* ------------------------------------------------------------------ */
+/* autoUpdate: false pauses but never calls the updater                */
 /* ------------------------------------------------------------------ */
 {
   const shared = path.join(root, 'shared-auto-off')
   const first = makeEngine('off-old', '1.0.0', shared)
   await first.init()
-  const second = makeEngine('off-new', '1.1.0', shared, fakeUpdater(false))
+  const second = makeEngine('off-new', '1.1.0', shared, {
+    protocolVersion: PROTOCOL_VERSION + 1,
+    updater: fakeUpdater(false),
+  })
   await second.init()
-  await second.sync('blocked')
+  await second.sync('newer-protocol')
   assert.equal(second.updater.calls.length, 0)
-  assert.match(second.lastError, /插件版本不一致/u)
+  assert.equal(second.lastError, null)
+  // The old side is the blocked one; with autoUpdate false it records the
+  // pause but does not start an update check.
+  first.updater = fakeUpdater(false)
+  const blocked = await first.sync('old-protocol')
+  assert.equal(blocked.skipped, 'protocol-version-mismatch')
+  assert.equal(first.updater.calls.length, 0)
+  assert.match(first.lastError, /插件协议版本不兼容，已暂停同步/u)
 }
 
 /* ------------------------------------------------------------------ */
-/* newer metadata blocks before a pass can touch shared data            */
+/* newer-protocol metadata blocks before a pass touches shared data    */
 /* ------------------------------------------------------------------ */
 {
   const shared = path.join(root, 'shared-newer-doc')
-  const engine = makeEngine('doc', '2.0.0', shared, fakeUpdater())
+  const engine = makeEngine('doc', '2.0.0', shared, { updater: fakeUpdater() })
   await engine.init()
   const peerId = 'peer-same'
-  await writeFileAtomic(
-    path.join(shared, 'meta', 'devices', `${peerId}.json`),
-    `${JSON.stringify({
-      v: 1, id: peerId, name: 'Same Device', pluginVersion: '2.0.0',
-      lastSeenAt: new Date().toISOString(),
-    })}\n`,
-  )
+  await writeDeviceRecord(shared, { id: peerId, name: 'Same Device', pluginVersion: '2.0.0' })
   await writeFileAtomic(
     path.join(shared, 'meta', 'catalog', `${peerId}.json`),
     `${JSON.stringify({
-      v: 1, pluginVersion: '2.1.0', deviceId: peerId,
+      v: 1, pluginVersion: '2.1.0', protocolVersion: PROTOCOL_VERSION + 1, deviceId: peerId,
       sessions: { future: { seq: 9 } },
     })}\n`,
   )
   const before = engine.updater.calls.length
   const reportBefore = engine.lastReport.inbound
-  const result = await engine.sync('blocked-by-data')
-  assert.equal(result.skipped, 'newer-plugin-data')
-  assert.match(engine.lastError, /更新版本插件/u)
+  const result = await engine.sync('blocked-by-protocol-data')
+  assert.equal(result.skipped, 'newer-protocol-data')
+  assert.match(engine.lastError, /更新协议/u)
   assert.equal(engine.updater.calls.length, before + 1)
   assert.equal(engine.updater.calls.at(-1).reason, 'peer')
   assert.equal(engine.lastReport.inbound, reportBefore, 'the blocked pass must not run import')
 }
 
 /* ------------------------------------------------------------------ */
-/* a newer batch is refused even when the device record matches        */
+/* a newer-protocol batch is refused even when the device matches      */
 /* ------------------------------------------------------------------ */
 {
   const shared = path.join(root, 'shared-newer-batch')
-  const engine = makeEngine('batch', '2.0.0', shared, fakeUpdater())
+  const engine = makeEngine('batch', '2.0.0', shared, { updater: fakeUpdater() })
   await engine.init()
   const peerId = 'peer-batch'
-  await writeFileAtomic(
-    path.join(shared, 'meta', 'devices', `${peerId}.json`),
-    `${JSON.stringify({
-      v: 1, id: peerId, name: 'Batch Device', pluginVersion: '2.0.0',
-      lastSeenAt: new Date().toISOString(),
-    })}\n`,
-  )
+  await writeDeviceRecord(shared, { id: peerId, name: 'Batch Device', pluginVersion: '2.0.0' })
   const sessionId = 'future-session'
   const dir = path.join(shared, 'out', peerId, safeSegment(sessionId))
   await fsp.mkdir(dir, { recursive: true })
   await writeFileAtomic(
     path.join(dir, batchName(0, 1)),
     packBatch({
-      kind: 'batch', v: 1, pluginVersion: '2.1.0', device: peerId, sessionId,
+      kind: 'batch', v: 1, pluginVersion: '2.1.0', protocolVersion: PROTOCOL_VERSION + 1,
+      device: peerId, sessionId,
       fromSeq: 0, toSeq: 1, workspaceKey: 'ws_future', originCwd: '/tmp/future',
       localEndSeq: 1,
       header: { version: 4, id: sessionId, createdAt: Date.now(), cwd: '/tmp/future', isSeeded: false },
       inheritedEventCount: 0,
     }, [{ seq: 0, type: 'user/message', text: 'future' }]),
   )
-  const result = await engine.sync('blocked-by-batch')
-  assert.equal(result.skipped, 'newer-plugin-data')
-  assert.match(result.error, /更新版本插件/u)
-  assert.match(engine.lastError, /更新版本插件/u)
+  const result = await engine.sync('blocked-by-protocol-batch')
+  assert.equal(result.skipped, 'newer-protocol-data')
+  assert.match(result.error, /更新协议/u)
+  assert.match(engine.lastError, /更新协议/u)
   assert.equal(engine.updater.calls.at(-1).reason, 'peer')
   // The future batch was not acknowledged or removed.
   assert.deepEqual(await listDir(dir), [batchName(0, 1)])
@@ -216,15 +285,23 @@ async function readDevice(shared, engine) {
 }
 
 /* ------------------------------------------------------------------ */
-/* older / missing / invalid document markers                          */
+/* document markers now use protocolVersion, not pluginVersion         */
 /* ------------------------------------------------------------------ */
 {
   const engine = makeEngine('doc-versions', '2.0.0', path.join(root, 'shared-doc-version'))
-  assert.equal(engine.documentVersionIssue({ pluginVersion: undefined }), undefined)
-  assert.equal(engine.documentVersionIssue({ pluginVersion: '1.9.0' }), undefined)
-  assert.equal(engine.documentVersionIssue({ pluginVersion: '2.0.0' }), undefined)
-  assert.equal(engine.documentVersionIssue({ pluginVersion: '2.0.1' }).pluginVersion, '2.0.1')
-  assert.equal(engine.documentVersionIssue({ pluginVersion: 'not-a-version' }).invalid, true)
+  assert.equal(engine.documentVersionIssue({}), undefined)
+  assert.equal(engine.documentVersionIssue({ protocolVersion: PROTOCOL_VERSION - 1 }), undefined)
+  assert.equal(engine.documentVersionIssue({ protocolVersion: PROTOCOL_VERSION }), undefined)
+  assert.equal(
+    engine.documentVersionIssue({ protocolVersion: PROTOCOL_VERSION + 1 }).protocolVersion,
+    PROTOCOL_VERSION + 1,
+  )
+  assert.equal(engine.documentVersionIssue({ protocolVersion: 'not-a-number' }).invalid, true)
+  // A newer pluginVersion with the same protocol is not a compatibility issue.
+  assert.equal(engine.documentVersionIssue({
+    pluginVersion: '9.0.0', protocolVersion: PROTOCOL_VERSION,
+  }), undefined)
+  assert.equal(engine.documentVersionIssue({ pluginVersion: '9.0.0' }), undefined)
 }
 
 async function listDir(dir) {

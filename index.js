@@ -326,6 +326,7 @@ export function apply(ctx, config) {
               updatedAt: Date.now(),
               enabled: engine.config.enabled !== false,
               pluginVersion: engine.pluginVersion,
+              protocolVersion: engine.protocolVersion,
               lastError: engine.lastError ?? null,
               lastSyncAt: Number.isFinite(engine.lastSyncAt) && engine.lastSyncAt > 0
                 ? new Date(engine.lastSyncAt).toISOString()

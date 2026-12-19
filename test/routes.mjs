@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { apply } from '../index.js'
+import { PROTOCOL_VERSION } from '../lib/engine.js'
 
 const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-sync-routes-'))
 const pluginVersion = JSON.parse(
@@ -182,7 +183,9 @@ assert.equal(typeof firstBody.update?.currentVersion, 'string')
 assert.equal(firstBody.update.autoUpdate, false)
 assert.equal(firstBody.compatibility.ok, true)
 assert.equal(firstBody.compatibility.localVersion, pluginVersion)
+assert.equal(firstBody.compatibility.localProtocolVersion, PROTOCOL_VERSION)
 assert.equal(firstBody.pluginVersion, pluginVersion)
+assert.equal(firstBody.protocolVersion, PROTOCOL_VERSION)
 assert.ok(firstBody.lastSyncAt === null || typeof firstBody.lastSyncAt === 'string')
 const initial = firstBody.workspaces.find(item => item.workspaceId === 'ws-local-1')
 assert.ok(initial !== undefined)
@@ -197,10 +200,16 @@ assert.equal(initial.closing, false)
 // A participant that never seals keeps close in the `closing` state; the
 // creator can then force-seal via the same route.
 await fsp.mkdir(path.join(root, 'shared', 'meta', 'workspaces'), { recursive: true })
+await fsp.mkdir(path.join(root, 'shared', 'meta', 'devices'), { recursive: true })
+await fsp.writeFile(path.join(root, 'shared', 'meta', 'devices', 'peer-1.json'), JSON.stringify({
+  id: 'peer-1', name: 'Peer One', lastSeenAt: new Date().toISOString(),
+  pluginVersion, protocolVersion: PROTOCOL_VERSION,
+}))
 await fsp.writeFile(
   path.join(root, 'shared', 'meta', 'workspaces', 'peer-1.json'),
   JSON.stringify({
     v: 1,
+    pluginVersion, protocolVersion: PROTOCOL_VERSION,
     deviceId: 'peer-1',
     workspaces: [{ key: initial.key, title: 'Routes workspace', path: '/nonexistent' }],
   }),
@@ -277,10 +286,10 @@ await fsp.mkdir(path.join(sharedMeta, 'devices'), { recursive: true })
 await fsp.mkdir(path.join(sharedMeta, 'catalog'), { recursive: true })
 await fsp.writeFile(path.join(sharedMeta, 'devices', 'peer-1.json'), JSON.stringify({
   id: 'peer-1', name: 'Peer One', lastSeenAt: new Date().toISOString(),
-  pluginVersion,
+  pluginVersion, protocolVersion: PROTOCOL_VERSION,
 }))
 await fsp.writeFile(path.join(sharedMeta, 'catalog', 'peer-1.json'), JSON.stringify({
-  v: 1, pluginVersion, deviceId: 'peer-1', sessions: { 'sess-missing': { seq: 3 } },
+  v: 1, pluginVersion, protocolVersion: PROTOCOL_VERSION, deviceId: 'peer-1', sessions: { 'sess-missing': { seq: 3 } },
 }))
 const mismatch = await postOps({ body: { action: 'verify' } })
 assert.equal(mismatch.status, 200)

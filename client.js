@@ -108,18 +108,20 @@ window.__ModuleLoader__.load({
       statusPeerVersionUnknown: '版本未知',
       statusPeerDormant: '休眠',
       statusPeerLastSeen: '最近出现 {time}',
-      statusCompatibilityPaused: '插件版本不一致，已暂停同步',
-      statusCompatibilityPeer: '{name} v{version}（{state}）',
-      statusCompatNewer: '比本机新',
-      statusCompatOlder: '比本机旧',
-      statusCompatUnknown: '版本未知',
-      statusCompatHint: '请把所有设备更新到同一版本后继续。',
+      statusCompatibilityPaused: '插件协议版本不兼容，已暂停同步',
+      statusCompatibilityPeer: '{name} v{version} · 协议 v{protocol}（{state}）',
+      statusCompatNewer: '协议比本机新',
+      statusCompatOlder: '协议比本机旧',
+      statusCompatUnknown: '协议未知',
+      statusCompatHint: '请更新本机插件到兼容此协议的版本后继续。',
       statusIssueImportError: '导入错误：{error}',
       statusIssuePartials: '{count} 个会话未同步完整：补齐前无法打开',
       statusIssueConflicts: '{count} 个冲突记录：运行 /sync 查看详情',
       statusDisabledNote: '同步已关闭。下面的统计不会继续变化；在插件配置里把 enabled 设为 true 并重新加载插件后恢复。',
       statusIdleNote: '本次启动后还没有完成第一次同步；完成后这里会显示最新状态。',
-      statusCompatLocal: '本机 v{version}',
+      statusCompatLocal: '本机插件 v{version} · 协议 v{protocol}',
+      statusPeerProtocol: '协议 v{protocol}',
+      statusPeerIgnored: '旧协议，已忽略',
       statusPendingRoot: '缺少目录的工作区会自动创建在 {root}',
       statusPendingManual: '自动创建已关闭；请用 /sync map <key> <path> 指定本机目录。',
       statusCloudIcloud: '（iCloud）',
@@ -262,18 +264,20 @@ window.__ModuleLoader__.load({
       statusPeerVersionUnknown: 'Version unknown',
       statusPeerDormant: 'Dormant',
       statusPeerLastSeen: 'Last seen {time}',
-      statusCompatibilityPaused: 'Plugin versions differ — sync is paused',
-      statusCompatibilityPeer: '{name} v{version} ({state})',
-      statusCompatNewer: 'newer than this device',
-      statusCompatOlder: 'older than this device',
-      statusCompatUnknown: 'version unknown',
-      statusCompatHint: 'Update all devices to the same version to continue.',
+      statusCompatibilityPaused: 'Plugin protocol versions are incompatible — sync is paused',
+      statusCompatibilityPeer: '{name} v{version} · protocol v{protocol} ({state})',
+      statusCompatNewer: 'protocol newer than this device',
+      statusCompatOlder: 'protocol older than this device',
+      statusCompatUnknown: 'protocol unknown',
+      statusCompatHint: 'Update this plugin to a version that supports the newer protocol, then continue.',
       statusIssueImportError: 'Import error: {error}',
       statusIssuePartials: 'Incomplete sessions: {count} — cannot open until the remaining events arrive',
       statusIssueConflicts: 'Conflict records: {count} — run /sync for details',
       statusDisabledNote: 'Sync is off. The counts below will not change; set enabled: true in the plugin config and reload the plugin to resume.',
       statusIdleNote: 'The first sync since this launch has not finished yet; this view will update when it does.',
-      statusCompatLocal: 'This device: v{version}',
+      statusCompatLocal: 'This device: plugin v{version} · protocol v{protocol}',
+      statusPeerProtocol: 'Protocol v{protocol}',
+      statusPeerIgnored: 'Old protocol — ignored',
       statusPendingRoot: 'Workspaces missing a folder are auto-created under {root}',
       statusPendingManual: 'Auto-create is off; run /sync map <key> <path> to name a local folder.',
       statusCloudIcloud: ' (iCloud)',
@@ -1793,6 +1797,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontWeight: 600 } }, t('statusCompatibilityPaused')),
             h('div', { style: { fontSize: 12, color: secondary } }, t('statusCompatLocal', {
               version: compatibility.localVersion ?? status?.pluginVersion ?? '?',
+              protocol: compatibility.localProtocolVersion ?? status?.protocolVersion ?? '?',
             })),
             incompatible.map((peer, index) => h('div', {
               key: peer.id ?? index,
@@ -1800,6 +1805,7 @@ window.__ModuleLoader__.load({
             }, t('statusCompatibilityPeer', {
               name: peer.name ?? peer.id ?? '—',
               version: peer.pluginVersion ?? '?',
+              protocol: peer.protocolVersion ?? '?',
               state: peer.status === 'newer'
                 ? t('statusCompatNewer')
                 : peer.status === 'older' ? t('statusCompatOlder') : t('statusCompatUnknown'),
@@ -1903,6 +1909,16 @@ window.__ModuleLoader__.load({
               }, typeof peer.pluginVersion === 'string' && peer.pluginVersion !== ''
                 ? `v${peer.pluginVersion}`
                 : t('statusPeerVersionUnknown')),
+              h('span', {
+                style: {
+                  fontSize: 11, lineHeight: '16px', color: secondary,
+                  border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))',
+                  borderRadius: 6, padding: '0 5px',
+                },
+              }, t('statusPeerProtocol', { protocol: peer.protocolVersion ?? '?' })),
+              peer.protocolVersion !== status?.protocolVersion
+                ? h('span', { style: { fontSize: 11, color: secondary } }, t('statusPeerIgnored'))
+                : null,
               peer.dormant === true
                 ? h('span', { style: { fontSize: 11, color: secondary } }, t('statusPeerDormant'))
                 : null,
