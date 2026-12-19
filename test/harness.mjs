@@ -2179,5 +2179,119 @@ const titleOldState = (await eTitleNew.workspaceSyncStates()).find(item => item.
 assert.equal(titleOldState?.closed, false, 'the remote open workspace itself stays open')
 console.log('same-title different-path stays closed on default install ok')
 
+
+// ── Legacy 1.0.2 detached record: stale ACK must not eat the full re-export ─
+const sharedLEG = path.join(root, 'shared-legacy-ack')
+const legDirA = path.join(root, 'leg-a')
+const legDirB = path.join(root, 'leg-b')
+for (const dir of [legDirA, legDirB]) await fsp.mkdir(dir, { recursive: true })
+const pLegA = new FakePersistence()
+const rLegA = new FakeRegistry()
+const pLegB = new FakePersistence()
+const rLegB = new FakeRegistry()
+await rLegA.create(legDirA, 'Legacy Ack')
+await rLegB.create(legDirB, 'Legacy Ack')
+const legA = new SyncEngine({
+  ctx: makeCtx(pLegA, rLegA),
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-leg-a'), syncDir: sharedLEG, deviceName: 'A' },
+  log,
+})
+const legB = new SyncEngine({
+  ctx: makeCtx(pLegB, rLegB),
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-leg-b'), syncDir: sharedLEG, deviceName: 'B' },
+  log,
+})
+await legA.init()
+await legB.init()
+const keyLeg = Object.keys(legA.state.workspaces)[0]
+pLegA.addSession('leg-1', legDirA, [{ type: 'user/message', text: 'one' }])
+await legA.sync('leg-a1')
+await legB.sync('leg-b1')
+await legA.closeWorkspace(keyLeg)
+await legB.sync('leg-b-seal')
+await legA.sync('leg-a-commit')
+await legB.sync('leg-b-ack')
+await legA.sync('leg-a-close')
+await legB.sync('leg-b-purged')
+assert.equal(legB.state.workspaces[keyLeg], undefined)
+const legAckKey = `${legA.state.deviceId}/leg-1`
+assert.equal(legB.acks[legAckKey], undefined)
+// Simulate the exact leftover a 1.0.2 participant could have: its detached
+// workspace record is still around and the ACK was never cleared.
+legB.state.workspaces[keyLeg] = {
+  path: await fsp.realpath(legDirB),
+  title: 'Legacy Ack',
+  owner: legA.state.deviceId,
+  ownerName: 'A',
+  closed: true,
+  detached: true,
+  detachPending: false,
+}
+legB.acks[legAckKey] = 1
+await legB.sync('leg-b-legacy-migrate')
+assert.equal(legB.state.workspaces[keyLeg], undefined)
+assert.equal(legB.acks[legAckKey], undefined)
+const legAckDoc = JSON.parse(await fsp.readFile(
+  path.join(sharedLEG, 'meta', 'acks', `${safeSegment(legB.state.deviceId)}.json`), 'utf8',
+))
+assert.equal(Object.hasOwn(legAckDoc.acks, legAckKey), false)
+// The creator reopens: the full export from seq 0 must NOT be GC'd by the
+// stale ACK; B (fully forgotten) rediscovers and imports the session again.
+await legA.reopenWorkspace(keyLeg)
+await legA.sync('leg-a-reopened')
+await legB.sync('leg-b-rejoin')
+assert.ok(legB.state.workspaces[keyLeg] !== undefined)
+assert.equal(pLegB.sessions.get('leg-1')?.events.length, 1)
+console.log('legacy detached stale ACK cleanup ok')
+
+// ── Purge unarchive decision survives a reopen (LWW newer archived:false) ──
+const sharedARC = path.join(root, 'shared-archive-purge')
+const arcDirA = path.join(root, 'arc-a')
+const arcDirB = path.join(root, 'arc-b')
+for (const dir of [arcDirA, arcDirB]) await fsp.mkdir(dir, { recursive: true })
+const pArcA = new FakePersistence()
+const rArcA = new FakeRegistry()
+const pArcB = new FakePersistence()
+const rArcB = new FakeRegistry()
+await rArcA.create(arcDirA, 'Archive Purge')
+await rArcB.create(arcDirB, 'Archive Purge')
+const arcA = new SyncEngine({
+  ctx: makeCtx(pArcA, rArcA),
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-arc-a'), syncDir: sharedARC, deviceName: 'A' },
+  log,
+})
+const arcB = new SyncEngine({
+  ctx: makeCtx(pArcB, rArcB),
+  config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-arc-b'), syncDir: sharedARC, deviceName: 'B' },
+  log,
+})
+await arcA.init()
+await arcB.init()
+const keyArc = Object.keys(arcA.state.workspaces)[0]
+pArcA.addSession('arc-1', arcDirA, [{ type: 'user/message', text: 'one' }])
+await arcA.sync('arc-a1')
+await arcB.sync('arc-b1')
+await rArcA.archiveSession('arc-1')
+arcA.noteArchiveChange()
+arcA.archiveChangeAt = 1000
+await arcA.sync('arc-a-archived')
+await arcB.sync('arc-b-see-archived')
+assert.equal(rArcB.archivedSessionIds.includes('arc-1'), true)
+await arcA.closeWorkspace(keyArc)
+await arcB.sync('arc-b-seal')
+await arcA.sync('arc-a-commit')
+await arcB.sync('arc-b-ack')
+await arcA.sync('arc-a-close')
+await arcB.sync('arc-b-purge')
+assert.equal(rArcB.archivedSessionIds.includes('arc-1'), false)
+assert.equal(arcB.state.archiveRecords['arc-1']?.archived, false)
+assert.equal(Object.hasOwn(arcB.state.archiveSeen, 'arc-1'), false)
+await arcA.reopenWorkspace(keyArc)
+await arcA.sync('arc-a-reopened')
+await arcB.sync('arc-b-rejoin')
+assert.equal(pArcB.sessions.get('arc-1')?.events.length, 1)
+assert.equal(rArcB.archivedSessionIds.includes('arc-1'), false, 'the newer unarchive decision must win after re-import')
+console.log('purge archive unarchive LWW ok')
+
 console.log('logs', logs.slice(-6))
 console.log('OK')
