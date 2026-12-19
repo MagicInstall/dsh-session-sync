@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
       noToken: '同步状态接口尚未就绪，请刷新页面后重试。',
       error: '无法读取同步状态：{error}',
       workspaceIncluded: '参与跨终端同步',
+      workspaceDisabled: '未启用跨终端同步',
       workspaceExcluded: '仅本机排除，不参与跨终端同步',
       workspaceClosed: '已关闭同步（创建者 {owner}）',
       workspaceClosing: '已关闭同步，等待参与设备封印（还有增量未回传）',
@@ -32,6 +33,8 @@ window.__ModuleLoader__.load({
       includeWorkspace: '恢复本机同步',
       closeWorkspace: '关闭工作区同步（其他设备删除本地副本）',
       reopenWorkspace: '重新开启同步（先完整上传一次）',
+      enableWorkspace: '启用同步（先完整上传一次）',
+      workspaceDisabledHint: '这个工作区还没有启用跨终端同步',
       closedByOther: '只有创建者 {owner} 可以重新开启',
       closingByOther: '创建者 {owner} 正在关闭同步：等它收齐尚未送达的增量后，本机会移除副本',
       closingWaitByOther: '创建者 {owner} 正在关闭此工作区：当前活动结束后会自动继续',
@@ -171,6 +174,7 @@ window.__ModuleLoader__.load({
       noToken: 'The sync status endpoint is not ready; refresh the page.',
       error: 'Could not read sync status: {error}',
       workspaceIncluded: 'Included in cross-device sync',
+      workspaceDisabled: 'Cross-device sync not enabled',
       workspaceExcluded: 'Excluded on this machine only',
       workspaceClosed: 'Sync closed by its creator ({owner})',
       workspaceClosing: 'Sync closed; waiting for participating devices to seal (increments outstanding)',
@@ -183,6 +187,8 @@ window.__ModuleLoader__.load({
       includeWorkspace: 'Resume on this machine',
       closeWorkspace: 'Close this workspace for everyone (peers delete copies)',
       reopenWorkspace: 'Reopen sync (full upload first)',
+      enableWorkspace: 'Enable sync (full upload first)',
+      workspaceDisabledHint: 'Cross-device sync is not enabled for this workspace yet',
       closedByOther: 'Only its creator {owner} can reopen it',
       closingByOther: 'Its creator {owner} is closing sync: pending increments are being collected first, then this machine drops its copy',
       closingWaitByOther: 'Its creator {owner} is closing this workspace; it will continue after current activity ends',
@@ -430,6 +436,10 @@ window.__ModuleLoader__.load({
     const BADGE_ATTRIBUTE = 'data-session-sync-badge';
     const HIDDEN_ATTRIBUTE = 'data-session-sync-hidden';
     const SYNC_GLYPHS = {
+      // A plain hollow cloud: sync is not enabled for this workspace yet.
+      disabled: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
+        + '<path d="M4.4 12.1h7a2.9 2.9 0 0 0 .4-5.8A4.1 4.1 0 0 0 4 7.2a2.5 2.5 0 0 0 .4 4.9Z" '
+        + 'stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
       // A cloud with a check: this workspace is part of the sync set.
       included: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
         + '<path d="M4.4 12.1h7a2.9 2.9 0 0 0 .4-5.8A4.1 4.1 0 0 0 4 7.2a2.5 2.5 0 0 0 .4 4.9Z" '
@@ -477,6 +487,8 @@ window.__ModuleLoader__.load({
     );
 
     function glyphForState(state, isOwner) {
+      // "Not enabled" shows only the grey hollow cloud — no crown either.
+      if (state === 'disabled') return SYNC_GLYPHS.disabled;
       return (isOwner === true ? SYNC_GLYPHS_OWNER[state] : undefined) ?? SYNC_GLYPHS[state];
     }
 
@@ -486,6 +498,9 @@ window.__ModuleLoader__.load({
 
     function workspaceState(workspaceId) {
       const entry = workspaceEntry(workspaceId);
+      // An unknown workspace (before its first sync snapshot) and a
+      // default-closed workspace that was never opened are both "not enabled".
+      if (entry === undefined || entry?.notEnabled === true) return 'disabled';
       if (entry?.closed === true) return 'closed';
       if (entry?.excluded === true) return 'excluded';
       if (entry?.closing === true) {
@@ -495,6 +510,7 @@ window.__ModuleLoader__.load({
     }
 
     function workspaceLabelKey(state) {
+      if (state === 'disabled') return 'workspaceDisabled';
       if (state === 'closed') return 'workspaceClosed';
       if (state === 'closingWait') return 'workspaceClosingWait';
       if (state === 'closing') return 'workspaceClosing';
@@ -1090,9 +1106,10 @@ window.__ModuleLoader__.load({
 
       const entry = state.workspaces.get(menu.workspaceId);
       const syncState = workspaceState(menu.workspaceId);
+      const disabled = syncState === 'disabled';
       const closed = syncState === 'closed';
       const closing = syncState === 'closing' || syncState === 'closingWait';
-      const settling = closed || closing;
+      const settling = closed || closing || disabled;
       const excluded = syncState === 'excluded';
       const isOwner = entry?.isOwner === true;
       const ownerName = entry?.ownerName ?? entry?.owner ?? '';
@@ -1222,7 +1239,7 @@ window.__ModuleLoader__.load({
             onClick: () => act('reopen'),
             onMouseEnter: hover, onMouseLeave: leave,
             style: itemStyle,
-          }, t('reopenWorkspace')),
+          }, t(disabled ? 'enableWorkspace' : 'reopenWorkspace')),
           closing && isOwner && h('button', {
             type: 'button', role: 'menuitem',
             onClick: () => act('close', { force: true }),
@@ -1231,7 +1248,7 @@ window.__ModuleLoader__.load({
           }, t('forceClose')),
           settling && !isOwner && h('div', {
             style: hintStyle,
-          }, t(closed ? 'closedByOther' : syncState === 'closingWait' ? 'closingWaitByOther' : 'closingByOther', { owner: ownerName || '—' })),
+          }, t(disabled ? 'workspaceDisabledHint' : closed ? 'closedByOther' : syncState === 'closingWait' ? 'closingWaitByOther' : 'closingByOther', { owner: ownerName || '—' })),
           !isOwner && h('button', {
             type: 'button', role: 'menuitem',
             onClick: () => act('become-creator'),

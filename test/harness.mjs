@@ -1037,6 +1037,7 @@ assert.equal(life.state, 'closed')
 assert.equal(typeof life.closedAt, 'string')
 assert.equal(lla.state.workspaces[keyL].closed, true)
 assert.equal(lla.state.workspaces[keyL].excluded, true)
+assert.equal(lla.state.workspaces[keyL].notEnabled, false, 'an explicitly closed workspace is not the not-enabled state')
 assert.equal(lla.state.workspaces[keyL].closing, false)
 // The creator keeps its workspace and the drained session; its outbox is gone.
 assert.equal((await lifeBatches(lla, 'life-1')).length, 0)
@@ -2112,6 +2113,7 @@ const defState = (await eDef.workspaceSyncStates()).find(item => item.key === de
 assert.equal(defState.closed, true, 'a brand-new install starts with workspace sync closed')
 assert.equal(defState.excluded, true)
 assert.equal(defState.isOwner, true)
+assert.equal(defState.notEnabled, true, 'never-opened default-closed workspace is "not enabled" for the badge')
 const defLifecycle = JSON.parse(await fsp.readFile(
   path.join(sharedDef, 'meta', 'lifecycle', `${safeSegment(defKey)}.json`), 'utf8',
 ))
@@ -2125,7 +2127,9 @@ assert.equal(JSON.parse(await fsp.readFile(
 )).state, 'open')
 await eDef.sync('def-reopened-sync')
 assert.ok((await eDef.outboxStats()).sessions > 0)
-assert.equal((await eDef.workspaceSyncStates()).find(item => item.key === defKey).closed, false)
+const defReopenedState = (await eDef.workspaceSyncStates()).find(item => item.key === defKey)
+assert.equal(defReopenedState.closed, false)
+assert.equal(defReopenedState.notEnabled, false)
 console.log('fresh-install workspace defaults to closed sync ok')
 
 // Same-title workspaces on different paths must not bypass the default-closed

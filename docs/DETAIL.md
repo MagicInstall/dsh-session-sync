@@ -32,7 +32,7 @@
 
 工作区键的绑定顺序：本机已有同路径工作区 → 直接绑定；默认配置（`defaultWorkspaceClosed: true`）下本机同名不同路径的工作区**不再**自动绑定，只有同路径才绑定；`defaultWorkspaceClosed: false` 时恢复“本机存在唯一同名工作区 → 绑定”的旧规则。远端路径在本机存在 → 自动注册并绑定；否则创建占位目录并绑定。
 
-1.0.1 起，`claimLifecycle()` 在首次为一个新 key 建立 lifecycle 时默认发布 `state:'closed'`（`defaultWorkspaceClosed` 默认 true）：首次安装时本机已有工作区因此默认是「关闭工作区同步」，不导出/导入其会话，也不靠同名去加入远端的开放工作区。要用云朵菜单「重新开启同步」或 `/sync reopen <key|路径>`（创建者）重新打开，首次打开会如常完整上传历史。`defaultWorkspaceClosed: false` 恢复旧行为（默认 `open` + 同名绑定），仅用于兼容旧配置/测试；若某个 key 已经被远端发布过，补领 lifecycle 时仍保持 `open`，不会被这次默认值关掉。
+1.0.1 起，`claimLifecycle()` 在首次为一个新 key 建立 lifecycle 时默认发布 `state:'closed'`（`defaultWorkspaceClosed` 默认 true）：首次安装时本机已有工作区因此默认**未启用同步**（`openedAt: null`，客户端显示灰色空心云朵、无小字），不导出/导入其会话，也不靠同名去加入远端的开放工作区。`applyLifecycle` 记录 `record.notEnabled = state==='closed' && openedAt===null`，`workspaceSyncStates()` 暴露 `notEnabled`；`workspaceState()` 对 `notEnabled` 或尚未出现在 map 里的未知工作区返回 `disabled`。要用云朵菜单「启用同步（先完整上传一次）」或 `/sync reopen <key|路径>`（创建者）重新打开，首次打开会如常完整上传历史。`defaultWorkspaceClosed: false` 恢复旧行为（默认 `open` + 同名绑定），仅用于兼容旧配置/测试；若某个 key 已经被远端发布过，补领 lifecycle 时仍保持 `open`，不会被这次默认值关掉。
 
 占位目录名取工作区标题，去掉 `/ \ : * ? " < > |` 和控制字符，最长 64 字符；重名时追加工作区键的短哈希。根目录下已存在的同名目录（包括用户自己的项目）一律不复用，避免把无关目录误绑成工作区。映射记录里的 `provisional` 只存在本机状态中，不会写进共享的 `meta/workspaces`。工作区存在期间如果占位目录被删除，下次导入会按记录的原路径重建，避免同一个键在多个目录之间漂移。
 
@@ -113,10 +113,11 @@
 
 当前 `@deepseek-ai/dsh-client-ui-workspace` 没有给工作区标题分配 slot（只有会话行的 leading/trailing/hover 三个 seat），`sidebar.workspaces` 又是 `single` 种类，不能叠加装饰。客户端因此监听侧栏里稳定的 `data-row-key="workspace:<workspaceId>"` 行，在标题容器内追加一个 14px 徽标：
 
+- 未启用同步：灰色空心云朵（只有云朵轮廓，`SYNC_GLYPHS.disabled`；无小字、无皇冠），提示“未启用跨终端同步”。全新安装时未知/从未开启的本地工作区属于此状态；创建者点菜单显示「启用同步（先完整上传一次）」；
 - 参与同步：绿色云朵 + 勾，提示“参与跨终端同步”；
 - 已排除：灰色云朵 + 斜线，提示“已排除，不参与跨终端同步”；
 - 已关闭、但还在等参与设备封印：琥珀色云朵 + 三个点，提示“已关闭同步，等待参与设备封印（还有增量未回传）”（对应 `workspaceSyncStates()` 的 `closing: true`；真正 `closed` 后变回灰色云朵 + 减号）。创建者的云朵菜单在这个状态下多一项“强制封印（不等待参与者增量）”，点击后确认（`forceCloseConfirm`）并 POST `{workspaceId, action: 'close', force: true}` → `closeWorkspace(ref, {force:true})` → 立即 `finalizeClose()`。
-- **创建者的皇冠**：`isOwner` 的工作区，以上四种状态图标上方都会多一个小皇冠（`SYNC_GLYPHS_OWNER`：在每个 `SYNC_GLYPHS` 内容前加 `OWNER_CROWN_GLYPH`，云端正文 `translate(0 1.6)` 下移留位；菜单状态行也用同一个 `glyphForState(state, isOwner)`）。徽标记录 `data-session-sync-owner`，`becomeCreator` 改变 `isOwner` 后会重建徽标、立刻出现/去掉皇冠。
+- **创建者的皇冠**：`isOwner` 的工作区，以上（除灰色空心未启用）状态图标上方都会多一个小皇冠（`SYNC_GLYPHS_OWNER`：在每个 `SYNC_GLYPHS` 内容前加 `OWNER_CROWN_GLYPH`，云端正文 `translate(0 1.6)` 下移留位；菜单状态行也用同一个 `glyphForState(state, isOwner)`）。徽标记录 `data-session-sync-owner`，`becomeCreator` 改变 `isOwner` 后会重建徽标、立刻出现/去掉皇冠。
 
 同时把标题容器改成横向排列，让图标紧挨名称。行被 React 复用或重建时由 `MutationObserver`（只在新增节点属于工作区行时调度）补齐，避免在聊天流式渲染时频繁查询。状态来自 `GET /plugins/session-sync/partials` 的 `workspaces` 数组，每 5 秒刷新一次；切换动作通过 `POST /plugins/session-sync/workspaces` 发回 Host，两个路由都用进程内 token 校验。图标只出现在按工作区分组/工作区树的标题行；单列表视图没有标题行。菜单对创建者额外提供“关闭工作区同步（其他设备删除本地副本）”/“重新开启同步（先完整上传一次）”；关闭中还会提供“强制封印（不等待参与者增量）”。对非创建者在关闭/正在关闭状态下只显示对应说明；所有非创建者（仍在工作区里的参与者）的菜单里都有“成为创建者（接管创建者身份）”，确认后发 `POST {action:'become-creator'}` → `becomeCreator()`（不会自动发生）。
 
@@ -248,7 +249,7 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 | `workspaceRoot` | `~/Documents/deepseek-harness` | 自动创建的占位工作区根目录（DSH 默认工作区的父目录） |
 | `createMissingWorkspaces` | `true` | 缺少项目目录时是否自动创建占位目录 |
 | `defaultWorkspaceClosed` | `true` | 新工作区（含首次安装时已有工作区）默认关闭同步；`false` 恢复旧行为（默认开启并允许同名工作区自动绑定） |
-| `deviceName` | 主机名 | 显示用设备名 |
+| `deviceName` | macOS：`scutil --get ComputerName`（系统设置“关于本机”名称）；其他系统：用户名@主机名 | 显示用设备名；未在 config 指定时每次 prepare 取系统名并更新设备文件/lifecycle 的 ownerName |
 | `autoSyncMs` | `86400000`（24 小时） | 兜底定时同步间隔；watcher 不可用时自动缩到 5 分钟 |
 | `watch` | `true` | 是否监听共享目录的文件系统事件并立即同步 |
 | `watchDebounceMs` | `1000` | watcher 事件触发同步前的防抖 |
@@ -339,4 +340,5 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 - pluginVersion 版本门禁：`test/version-gate.mjs` 覆盖设备记录带版本、1.0.0 对 1.1.0 双向暂停（旧侧触发 `updater.check({install:true,reason:'peer'})`，新侧不重复更新、同版本 30 分钟冷却、关闭自动更新时不调用）、门禁期间不写 catalog/ACK、exclude 等写操作返回 `plugin-version-mismatch`、升级到同版本后恢复并清掉错误、更新版本元数据预检和更新版本批次拒绝（不 ACK、不删除 batch、整轮不导出）、缺字段/更旧数据仍可读、非法版本识别。`test/harness.mjs` 的 partial 夹具补了带 `pluginVersion` 的 device 记录，因为 `scanRemote()` 现在只接受同版本设备；`test/routes.mjs` 的 peer-1 device/catalog 夹具写当前 `package.json` 版本。`status()` 新增 `pluginVersion`、`compatibility` 和 peer.pluginVersion，`/partials` 新增 `compatibility`。
 - 同步状态弹窗重排：`PluginStatusDialog` 的 status 分支按「需要处理 / 统计 / 对端设备 / 更新 / 目录」分块；无问题时「需要处理」整块省略，并新增显示 `compatibility`、`lastImportError`、对端 `pluginVersion`/`dormant` 与 `incrementsDir`。只做了 `node --check client.js` 和 `npm test`；实际视觉/交互未做浏览器自动化验证。
 - 1.0.0 新机器空工作区（首个 1.0 发布版本，内容与 0.28.0 候选相同）：`test/harness.mjs` 新增断言——生产者只发布自己的工作区记录、没有会话，新机器 `init()`（`createMissingWorkspaces` 默认 true）会为它创建暂定占位目录并注册工作区，`pendingWorkspaces` 为空；这保证不点同步菜单也能在侧栏看到远端同步工作区。
+- 1.0.2 未启用同步图标与系统名：`workspaceSyncStates().notEnabled` 在默认关闭且 `openedAt:null` 时为 true；client `workspaceState` 对 `notEnabled` 和未知 workspace 返回 `disabled`，glyph 为灰色空心云朵且无皇冠、无小字；菜单所有者按钮改为“启用同步”。默认设备名改取 macOS ComputerName，已有 state 的旧 `wing@mac` 会被新系统名替换（显式 config deviceName 仍优先），并在 reconcile 中同步自己 lifecycle 的 ownerName。harness 默认关闭用例新增 `notEnabled` 断言（重开后 false）。
 - 1.0.1 默认关闭工作区同步：`defaultWorkspaceClosed` 默认 true。`claimLifecycle()` 为全新 key 首次发布 `state:'closed'` lifecycle；首次安装的已有工作区显示「关闭工作区同步」，不导出/导入，重新开启后照常完整上传。默认安装不再按同名（只有同路径）自动绑定远端开放工作区。`test/harness.mjs` 新增“新装默认 closed + outbox 为 0 + reopen 后可同步”和“同名不同路径保持 closed”断言；已有用例显式设 `defaultWorkspaceClosed:false` 保持旧路径。
