@@ -950,6 +950,11 @@ await llb.sync('life-b1')
 await llc.sync('life-c1')
 assert.equal(pLB.sessions.get('life-1').events.length, 1)
 assert.equal(pLC.sessions.get('life-1').events.length, 1)
+// Importing from another device records a lightweight origin for the runtime context.
+assert.equal(llb.state.sessionOrigins['life-1']?.deviceId, lla.state.deviceId)
+assert.equal(llb.state.sessionOrigins['life-1']?.deviceName, 'A')
+assert.match(llb.sessionSyncContext('life-1'), /Cross-device sync: this conversation was synced from "A" and is now on "B"/)
+assert.equal(lla.sessionSyncContext('life-1'), '')
 
 // Only the creator can close the shared set.
 const deniedClose = await llb.closeWorkspace(keyL)
@@ -1068,6 +1073,7 @@ assert.equal(rLB.list().length, 0)
 assert.equal(llb.state.workspaces[keyL], undefined, 'full purge deletes the detached record too')
 assert.equal((await llb.workspaceSyncStates()).some(item => item.key === keyL), false)
 assert.equal(Object.keys(llb.acks).some(key => key.endsWith('/life-1')), false, 'ack entries for purged sessions are removed')
+assert.equal(llb.state.sessionOrigins['life-1'], undefined)
 assert.equal((await lifeBatches(llb, 'life-1')).length, 0)
 const bWorkspaceDoc = JSON.parse(await fsp.readFile(
   path.join(sharedL, 'meta', 'workspaces', `${safeSegment(llb.state.deviceId)}.json`),

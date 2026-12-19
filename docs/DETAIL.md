@@ -109,6 +109,13 @@
 - **导入/导出**：本机排除（`excluded`）或被创建者关闭后本地移除（`detached`）由 `isWorkspaceInactive()` 跳过；创建者处于 `closing` 或 `committing` 时 `exportSessions` 跳过但 `importSessions` 仍允许（收尾需要），对端在 `closing`/`committing` 期间持续导出、刷新封印并写 commit ack（不会因为已有封印就停止），创建者停止导出；`state: "closed"` 且非创建者由 `isWorkspaceClosed()` 跳过。
 - **与仅本机排除的区别**：`exclude` 不写 lifecycle、不删对端副本；`close` 写 lifecycle、让对端删除副本、只有创建者能做。
 
+### 跨设备会话的运行时上下文
+
+- 每次 `importSession()` 成功导入（首次落地或新增事件）后，在本机 `state.sessionOrigins[sessionId]` 记一条 `{ deviceId, deviceName, at }`（不入共享目录）。这是只用于提示的轻量记录；会话被 purge 时由 `forgetPurgedSessionResiduals()` 一起删除。
+- `index.js` 在 `systemPrompt` 服务就绪后注册 `systemPrompt.context({ name:'session-sync:cross-device', order: getContextOrder('WORKING_DIRECTORY')+1, required:true, interpolate:false, text: (assembly) => engine.sessionSyncContext(sessionId) })`。`sessionId` 取 `assembly.session.id`（或 `assembly.agent.session.id`）。没有本机 `sessionOrigins` 的会话返回空串，不贡献任何内容。
+- 有来源时文本固定为：`Cross-device sync: this conversation was synced from "<source>" and is now on "<deviceName>". Absolute paths in earlier messages or tool output may belong to another machine and may not exist here. Treat the current working directory as authoritative and verify paths outside it before use.`
+- 这是 DSH 的 runtime context，不新增可见聊天消息，不改写历史中的任何绝对路径；只按当前 agent 的单条记录生成 2–3 行，prompt 成本是 O(1)，不随工作区/会话数增长。该条目 `required:true`，即便限制了可选 runtime context 也会保留。
+
 ### 侧栏图标
 
 当前 `@deepseek-ai/dsh-client-ui-workspace` 没有给工作区标题分配 slot（只有会话行的 leading/trailing/hover 三个 seat），`sidebar.workspaces` 又是 `single` 种类，不能叠加装饰。客户端因此监听侧栏里稳定的 `data-row-key="workspace:<workspaceId>"` 行，在标题容器内追加一个 14px 徽标：
@@ -340,6 +347,7 @@ DSH 的归档保存在 workspace 领域的全局集合 `workspaceRegistry.archiv
 - pluginVersion 版本门禁：`test/version-gate.mjs` 覆盖设备记录带版本、1.0.0 对 1.1.0 双向暂停（旧侧触发 `updater.check({install:true,reason:'peer'})`，新侧不重复更新、同版本 30 分钟冷却、关闭自动更新时不调用）、门禁期间不写 catalog/ACK、exclude 等写操作返回 `plugin-version-mismatch`、升级到同版本后恢复并清掉错误、更新版本元数据预检和更新版本批次拒绝（不 ACK、不删除 batch、整轮不导出）、缺字段/更旧数据仍可读、非法版本识别。`test/harness.mjs` 的 partial 夹具补了带 `pluginVersion` 的 device 记录，因为 `scanRemote()` 现在只接受同版本设备；`test/routes.mjs` 的 peer-1 device/catalog 夹具写当前 `package.json` 版本。`status()` 新增 `pluginVersion`、`compatibility` 和 peer.pluginVersion，`/partials` 新增 `compatibility`。
 - 同步状态弹窗重排：`PluginStatusDialog` 的 status 分支按「需要处理 / 统计 / 对端设备 / 更新 / 目录」分块；无问题时「需要处理」整块省略，并新增显示 `compatibility`、`lastImportError`、对端 `pluginVersion`/`dormant` 与 `incrementsDir`。只做了 `node --check client.js` 和 `npm test`；实际视觉/交互未做浏览器自动化验证。
 - 1.0.0 新机器空工作区（首个 1.0 发布版本，内容与 0.28.0 候选相同）：`test/harness.mjs` 新增断言——生产者只发布自己的工作区记录、没有会话，新机器 `init()`（`createMissingWorkspaces` 默认 true）会为它创建暂定占位目录并注册工作区，`pendingWorkspaces` 为空；这保证不点同步菜单也能在侧栏看到远端同步工作区。
+- 1.0.5 跨设备会话上下文：导入记录 `state.sessionOrigins`（deviceId/deviceName/at），`index.js` 通过 `ctx.inject(['systemPrompt'])` 注册 `session-sync:cross-device` context；`test/system-context.mjs` 验证注册、order/interpolate/required、只在有来源的 session 返回文本、未知 session 返回空；harness 断言 B 导入 `life-1` 后有 origin 且 `sessionSyncContext` 文本包含来源 A/当前 B，purge 后 origin 清除。`npm test` 已包含该新测试文件。
 - 1.0.4 审计修复：旧 detached 记录迁移时 `pruneAckEntriesForMissingSessions()` 清孤儿 ACK（否则 creator reopen 的 seq-0 重发会被旧 ACK 让 GC 回收，参与者不再有批次可导入）；`purgeClosedWorkspace` 在删除 workspace 记录前立即 `writeAcks()`/`writeArchiveFile()`；归档清理不再删 archiveRecords 而是写更新的 archived:false 记录，unarchive 失败保留 archiveSeen 由 `syncArchiveState` 下轮重试（否则远端旧的 archive:true 会在重新导入后把会话再归档）。harness 新增 legacy detached + stale ACK → reopen 仍能导入，以及 closed→purge→reopen 后 archivedSessionIds 保持 false 的回归。
 - 1.0.3 清理完彻底删除参与者记录：`purgeClosedWorkspace` 在 `pending===0` 后删除 `state.workspaces[key]`（不再保留 detached）并清 `acks`/`archiveRecords`/`archiveSeen`/`resumed`；`pending>0` 仍保留临时记录并在 `detachPending` 下继续被 `closingParticipantIds` 计数。harness 更新：closed purge 后 `state.workspaces[key]` 为 undefined、`workspaceSyncStates()` 无该 key、ack 无该会话；owner reopen 后对端通过 `adoptRemoteWorkspaces` 重新发现并从 seq 0 导入（harness 同一文件系统下会采用 creator path，因此断言相应改为 lifeA），原路径记忆不再保留；被 force 关闭和普通关闭同样删除记录。
 - 1.0.2 未启用同步图标与系统名：`workspaceSyncStates().notEnabled` 在默认关闭且 `openedAt:null` 时为 true；client `workspaceState` 对 `notEnabled` 和未知 workspace 返回 `disabled`，glyph 为灰色空心云朵且无皇冠、无小字；菜单所有者按钮改为“启用同步”。默认设备名改取 macOS ComputerName，已有 state 的旧 `wing@mac` 会被新系统名替换（显式 config deviceName 仍优先），并在 reconcile 中同步自己 lifecycle 的 ownerName。harness 默认关闭用例新增 `notEnabled` 断言（重开后 false）。

@@ -473,6 +473,41 @@ export function apply(ctx, config) {
     })
   }
 
+  /**
+   * A tiny, ephemeral runtime context for synced conversations. It is not a
+   * chat message (nothing lands in the transcript), and it is empty unless the
+   * current session was actually imported from another device.
+   */
+  const registerSyncContext = (systemPrompt) => {
+    if (systemPrompt === undefined || typeof systemPrompt.context !== 'function') return
+    const order = typeof systemPrompt.getContextOrder === 'function'
+      ? systemPrompt.getContextOrder('WORKING_DIRECTORY') + 1
+      : 101
+    try {
+      systemPrompt.context({
+        name: 'session-sync:cross-device',
+        order,
+        interpolate: false,
+        required: true,
+        text: (assembly) => {
+          const sessionId = assembly?.session?.id
+            ?? assembly?.agent?.session?.id
+            ?? assembly?.agent?.id
+          return engine.sessionSyncContext(sessionId)
+        },
+      })
+    } catch (error) {
+      log('warn', `could not register the sync runtime context: ${error?.message ?? String(error)}`)
+    }
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['systemPrompt'], (promptCtx) => {
+      registerSyncContext(promptCtx.systemPrompt)
+    })
+  } else {
+    registerSyncContext(engine.service('systemPrompt'))
+  }
+
   // `agent/pre-step` is a waterfall: a listener must return its decision or the
   // result of `next()`. Returning undefined ends the chain with no decision and
   // makes the agent loop read `.kind` from undefined, failing every turn.
