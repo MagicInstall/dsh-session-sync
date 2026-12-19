@@ -1065,7 +1065,9 @@ assert.equal(await pathExists(bSessionDir), false)
 // A real project directory is never deleted by a creator's close.
 assert.equal(await pathExists(lifeB), true)
 assert.equal(rLB.list().length, 0)
-assert.equal(llb.state.workspaces[keyL].detached, true)
+assert.equal(llb.state.workspaces[keyL], undefined, 'full purge deletes the detached record too')
+assert.equal((await llb.workspaceSyncStates()).some(item => item.key === keyL), false)
+assert.equal(Object.keys(llb.acks).some(key => key.endsWith('/life-1')), false, 'ack entries for purged sessions are removed')
 assert.equal((await lifeBatches(llb, 'life-1')).length, 0)
 const bWorkspaceDoc = JSON.parse(await fsp.readFile(
   path.join(sharedL, 'meta', 'workspaces', `${safeSegment(llb.state.deviceId)}.json`),
@@ -1074,7 +1076,7 @@ const bWorkspaceDoc = JSON.parse(await fsp.readFile(
 assert.equal(bWorkspaceDoc.workspaces.some(item => item.key === keyL), false)
 const bStatusClosed = await llb.status()
 assert.equal(bStatusClosed.workspaces.some(item => item.key === keyL), false)
-assert.ok(bStatusClosed.removedWorkspaces.some(item => item.key === keyL))
+assert.equal(bStatusClosed.removedWorkspaces.some(item => item.key === keyL), false, 'fully purged workspace is no longer a remembered record')
 
 // C does the same.
 const cSessionDir = path.dirname(pLC.locationFor('life-1').path)
@@ -1082,7 +1084,7 @@ await llc.sync('life-c-closed')
 assert.equal(pLC.sessions.has('life-1'), false)
 assert.equal(await pathExists(cSessionDir), false)
 assert.equal(rLC.list().length, 0)
-assert.equal(llc.state.workspaces[keyL].detached, true)
+assert.equal(llc.state.workspaces[keyL], undefined)
 
 // Reopening uploads the complete history before the open state is published.
 const reopenedA = await lla.reopenWorkspace(keyL)
@@ -1098,13 +1100,15 @@ const firstBatch = unpackBatch(await fsp.readFile(path.join(reOutbox, reFiles[0]
 assert.equal(firstBatch.meta.fromSeq, 0)
 assert.equal(firstBatch.meta.localEndSeq, 2)
 
-// Peers rebuild the workspace at their remembered path and import the full set.
+// A participant that fully cleaned up has no path memory now. It rediscovers
+// the reopened remote workspace like a new machine (in this shared-fs harness
+// the creator path exists, so that is the path it adopts) and imports history.
 await llb.sync('life-b-reopened')
 assert.equal(pLB.sessions.get('life-1').events.length, 2)
 assert.equal(pLB.sessions.get('life-1').events[1].text, 'from B while A offline')
 assert.equal(rLB.list().length, 1)
 assert.equal(llb.state.workspaces[keyL].detached, undefined)
-assert.equal(llb.state.workspaces[keyL].path, await fsp.realpath(lifeB))
+assert.equal(llb.state.workspaces[keyL].path, await fsp.realpath(lifeA))
 const bStates = await llb.workspaceSyncStates()
 const bState = bStates.find(item => item.key === keyL)
 assert.equal(bState?.isOwner, false)
@@ -1141,7 +1145,7 @@ life = await readLife()
 assert.equal(life.state, 'closed')
 await llb.sync('life-b-forced')
 assert.equal(pLB.sessions.has('life-1'), false)
-assert.equal(llb.state.workspaces[keyL].detached, true)
+assert.equal(llb.state.workspaces[keyL], undefined)
 console.log('workspace ownership close/reopen ok', keyL)
 
 // ── A late-joining device after reclaimed increments ───────────────────────
@@ -1710,7 +1714,7 @@ lgLife = JSON.parse(await fsp.readFile(
 assert.equal(lgLife.state, 'closed')
 await lgB.sync('lg-b-purge')
 assert.equal(pLgB.sessions.has('lg-1'), false)
-assert.equal(lgB.state.workspaces[keyLG].detached, true)
+assert.equal(lgB.state.workspaces[keyLG], undefined)
 console.log('quiesce gate + late-write guard ok')
 
 
@@ -1811,7 +1815,7 @@ assert.equal(pLpB.sessions.has('lp-1'), true)
 lpLive = false
 await lpB.sync('lp-b-final-purge')
 assert.equal(pLpB.sessions.has('lp-1'), false)
-assert.equal(lpB.state.workspaces[keyLP].detached, true)
+assert.equal(lpB.state.workspaces[keyLP], undefined)
 console.log('deferred live purge late guard ok')
 
 
