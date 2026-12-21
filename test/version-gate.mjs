@@ -44,6 +44,7 @@ function makeEngine(name, version, shared, options = {}) {
       stateDir: path.join(root, `state-${name}`),
       syncDir: shared,
       deviceName: name,
+      machineId: options.machineId ?? name,
     },
     log: () => {},
     pluginVersion: version,

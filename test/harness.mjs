@@ -128,14 +128,30 @@ class FakeWorkspace {
 }
 
 class FakeRegistry {
-  constructor() { this.workspaces = []; this.archived = []; this.activeArchiveIds = new Set() }
+  constructor() {
+    this.workspaces = []
+    this.archived = []
+    this.pinned = []
+    this.activeArchiveIds = new Set()
+    this.headerIndexRefreshes = 0
+  }
   list() { return this.workspaces }
   get archivedSessionIds() { return [...this.archived] }
+  get pinnedSessionIds() { return [...this.pinned] }
   async archiveSession(id) {
     if (this.activeArchiveIds.has(id)) throw new Error('active session')
     if (!this.archived.includes(id)) this.archived.push(id)
   }
   async unarchiveSession(id) { this.archived = this.archived.filter(item => item !== id) }
+  async pinSession(id) {
+    if (!this.pinned.includes(id)) this.pinned.push(id)
+  }
+  async unpinSession(id) { this.pinned = this.pinned.filter(item => item !== id) }
+  async replaceHeaderIndex(headers) {
+    this.headerIndexRefreshes += 1
+    this.headerIndex = headers
+  }
+  async listStoredHeaders() { return [] }
   async create(dir, title) {
     const real = await fsp.realpath(dir)
     const existing = this.workspaces.find(workspace => workspace.path === real)
@@ -150,11 +166,26 @@ class FakeRegistry {
   }
 }
 
-function makeCtx(persistence, registry) {
+class FakeProjectionCache {
+  constructor() {
+    this.records = new Map()
+  }
+  get table() {
+    const records = this.records
+    return {
+      get: id => records.get(id),
+      put: async (id, record) => { records.set(id, structuredClone(record)) },
+      delete: async id => { records.delete(id) },
+    }
+  }
+}
+
+function makeCtx(persistence, registry, projectionCache) {
   return {
     get(name) {
       if (name === 'sessionPersistence') return persistence
       if (name === 'workspaceRegistry') return registry
+      if (name === 'sessionProjectionCache') return projectionCache
       if (name === 'agents' || name === 'sessions') return { get: () => undefined }
       return undefined
     },
@@ -163,8 +194,30 @@ function makeCtx(persistence, registry) {
 
 const logs = []
 const log = (level, ...args) => logs.push([level, ...args])
-const a = new SyncEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-a'), syncDir: shared, autoSyncMs: 0 }, log })
-const b = new SyncEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-b'), syncDir: shared, autoSyncMs: 0 }, log })
+// Tests run every simulated device in one process, so the OS-level machine
+// identity would make them look like duplicates of one computer. Scope the
+// simulated machine to the state directory: one machine per device, while a
+// recreated engine with the same state directory keeps the same identity.
+const testMachineIds = new Map()
+let untrackedMachines = 0
+const Engine = SyncEngine
+function testMachineId(stateDir) {
+  let key = stateDir
+  if (typeof key !== 'string' || key === '') key = `untracked-${untrackedMachines += 1}`
+  if (!testMachineIds.has(key)) testMachineIds.set(key, `test-machine-${testMachineIds.size + 1}`)
+  return testMachineIds.get(key)
+}
+function makeEngine(options) {
+  return new Engine({
+    ...options,
+    config: {
+      ...options.config,
+      machineId: options.config?.machineId ?? testMachineId(options.config?.stateDir),
+    },
+  })
+}
+const a = makeEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-a'), syncDir: shared, autoSyncMs: 0 }, log })
+const b = makeEngine({ ctx: makeCtx(new FakePersistence(), new FakeRegistry()), config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-b'), syncDir: shared, autoSyncMs: 0 }, log })
 
 a.state = undefined
 await a.registry().create(wsA, 'ws-a')
@@ -327,7 +380,7 @@ const sharedC = path.join(root, 'shared-c')
 const incC = path.join(root, 'increments-c')
 const pc = new FakePersistence()
 const rc = new FakeRegistry()
-const c = new SyncEngine({
+const c = makeEngine({
   ctx: makeCtx(pc, rc),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-c'), syncDir: sharedC, incrementsDir: incC },
   log,
@@ -363,7 +416,7 @@ for (const dir of [wsM1, wsM2, wsM3]) await fsp.mkdir(dir, { recursive: true })
 const sharedM = path.join(root, 'shared-m')
 const pm = new FakePersistence()
 const rm = new FakeRegistry()
-const m = new SyncEngine({
+const m = makeEngine({
   ctx: makeCtx(pm, rm),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-m'), syncDir: sharedM },
   log,
@@ -403,7 +456,7 @@ for (const name of movedBatches) {
 // on this machine, which would hide the key used for creation.)
 const pn = new FakePersistence()
 const rn = new FakeRegistry()
-const n = new SyncEngine({
+const n = makeEngine({
   ctx: makeCtx(pn, rn),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-n'), syncDir: sharedM },
   log,
@@ -468,7 +521,7 @@ await fsp.mkdir(wsRemote, { recursive: true })
 const sharedP = path.join(root, 'shared-p')
 const pp = new FakePersistence()
 const rp = new FakeRegistry()
-const remoteProducer = new SyncEngine({
+const remoteProducer = makeEngine({
   ctx: makeCtx(pp, rp),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pp'), syncDir: sharedP },
   log,
@@ -489,7 +542,7 @@ await fsp.rm(wsRemote, { recursive: true, force: true })
 // only the producer's workspace record exists, so the remote path is missing.
 const qd = new FakePersistence()
 const rd = new FakeRegistry()
-const strict = new SyncEngine({
+const strict = makeEngine({
   ctx: makeCtx(qd, rd),
   config: { defaultWorkspaceClosed: false,
     stateDir: path.join(root, 'state-strict'),
@@ -509,7 +562,7 @@ assert.equal(strictStatus.pendingWorkspaces[0].key, remoteKey)
 const qp = new FakePersistence()
 const rq = new FakeRegistry()
 const placeholders = path.join(root, 'placeholders')
-const consumer = new SyncEngine({
+const consumer = makeEngine({
   ctx: makeCtx(qp, rq),
   config: { defaultWorkspaceClosed: false,
     stateDir: path.join(root, 'state-pp-consumer'),
@@ -545,7 +598,7 @@ await fsp.mkdir(emptyProducerRoot, { recursive: true })
 const epPersist = new FakePersistence()
 const epRegistry = new FakeRegistry()
 await epRegistry.create(emptyProducerRoot, 'Empty Project')
-const emptyProducer = new SyncEngine({
+const emptyProducer = makeEngine({
   ctx: makeCtx(epPersist, epRegistry),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-empty-producer'), syncDir: sharedEmpty, deviceName: 'EP' },
   log,
@@ -555,7 +608,7 @@ await emptyProducer.init()
 await fsp.rm(emptyProducerRoot, { recursive: true, force: true })
 const ecPersist = new FakePersistence()
 const ecRegistry = new FakeRegistry()
-const emptyConsumer = new SyncEngine({
+const emptyConsumer = makeEngine({
   ctx: makeCtx(ecPersist, ecRegistry),
   config: { defaultWorkspaceClosed: false,
     stateDir: path.join(root, 'state-empty-consumer'), syncDir: sharedEmpty,
@@ -626,12 +679,12 @@ const pey = new FakePersistence()
 const rey = new FakeRegistry()
 await rex.create(wsX, 'ws-x')
 await rex.create(wsY, 'ws-y')
-const ex = new SyncEngine({
+const ex = makeEngine({
   ctx: makeCtx(pex, rex),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ex'), syncDir: sharedX },
   log,
 })
-const ey = new SyncEngine({
+const ey = makeEngine({
   ctx: makeCtx(pey, rey),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ey'), syncDir: sharedX },
   log,
@@ -697,6 +750,20 @@ assert.equal(ey.state.export['ex-1'].workspaceKey, keyX)
 // stays behind until it re-includes, then X resends the whole history.
 const excludedOnY = await ey.setWorkspaceExcluded('ws-x', true)
 assert.equal(excludedOnY.ok, true)
+assert.equal(excludedOnY.removed, true)
+assert.ok(excludedOnY.removedSessions >= 1)
+assert.equal(pey.sessions.has('ex-1'), false)
+assert.equal(pey.sessions.get('keep-1').events.length, 2)
+assert.equal(ey.state.workspaces[keyX].detached, true)
+assert.equal(ey.state.workspaces[keyX].excluded, true)
+assert.equal(ey.state.workspaces[keyX].workspaceId, undefined)
+assert.equal(rey.list().some(workspace => workspace.path === wsXReal), false)
+assert.equal((await ey.workspaceSyncStates()).some(item => item.key === keyX), false)
+assert.ok((await ey.statusText()).includes('本机已排除并移除'))
+assert.equal(
+  (await ey.status()).localExcludedWorkspaces.some(item => item.key === keyX),
+  true,
+)
 const yExclusionDoc = JSON.parse(await fsp.readFile(
   path.join(sharedX, 'meta', 'exclusions', `${safeSegment(ey.state.deviceId)}.json`),
   'utf8',
@@ -706,11 +773,13 @@ pex.appendEvents('ex-1', [{ type: 'user/message', text: 'after Y excluded' }])
 await ex.sync('ex-export-after-y-exclude')
 assert.equal(await pathExists(path.join(sharedX, 'out', ex.state.deviceId, safeSegment('ex-1'))), false)
 await ey.sync('ex-y-skip-import')
-assert.equal(pey.sessions.get('ex-1').events.length, 2)
+assert.equal(pey.sessions.has('ex-1'), false)
 assert.equal(ey.lastReport.inbound.excluded, 0)
 
 const includedOnY = await ey.setWorkspaceExcluded(keyX, false)
 assert.equal(includedOnY.ok, true)
+assert.equal((await ey.status()).localExcludedWorkspaces.length, 0)
+assert.equal(rey.list().some(workspace => workspace.path === wsXReal), true)
 const yResumedDoc = JSON.parse(await fsp.readFile(
   path.join(sharedX, 'meta', 'exclusions', `${safeSegment(ey.state.deviceId)}.json`),
   'utf8',
@@ -739,17 +808,17 @@ const rRC = new FakeRegistry()
 await rRA.create(reclaimA, 'reclaim')
 await rRB.create(reclaimB, 'reclaim')
 await rRC.create(reclaimC, 'reclaim')
-const rma = new SyncEngine({
+const rma = makeEngine({
   ctx: makeCtx(pRA, rRA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-r-a'), syncDir: sharedR },
   log,
 })
-const rmb = new SyncEngine({
+const rmb = makeEngine({
   ctx: makeCtx(pRB, rRB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-r-b'), syncDir: sharedR },
   log,
 })
-const rmc = new SyncEngine({
+const rmc = makeEngine({
   ctx: makeCtx(pRC, rRC),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-r-c'), syncDir: sharedR },
   log,
@@ -840,7 +909,9 @@ assert.ok(partialBeforeExclude.some(item => item.sessionId === 'reclaim-1'
   && item.localSeq === 2 && item.expectedSeq === 3))
 await rmc.setWorkspaceExcluded(keyR, true)
 assert.equal((await rmc.computePartialSessions()).some(item => item.sessionId === 'reclaim-1'), false)
-assert.equal(pRC.sessions.get('reclaim-1').events.length, 2)
+assert.equal(pRC.sessions.has('reclaim-1'), false)
+assert.equal(rmc.state.workspaces[keyR].detached, true)
+assert.equal(rmc.state.workspaces[keyR].excluded, true)
 
 // Both A and C re-include: A resends the whole history and C catches up.
 await rmc.setWorkspaceExcluded(keyR, false)
@@ -860,7 +931,7 @@ assert.equal(unknown.ok, false)
 
 // The flag survives a restart but never enters the shared workspace mapping.
 await ex.setWorkspaceExcluded(keyX, true)
-const reloaded = new SyncEngine({
+const reloaded = makeEngine({
   ctx: makeCtx(pex, rex),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ex'), syncDir: sharedX },
   log,
@@ -873,6 +944,269 @@ const sharedWorkspaceFile = JSON.parse(await fsp.readFile(
 ))
 assert.equal(sharedWorkspaceFile.workspaces.some(item => 'excluded' in item), false)
 console.log('workspace exclusion ok', keyX)
+
+// ── Legacy participant exclusion migrates to removal; live sessions defer ──
+{
+  const sharedM = path.join(root, 'shared-exclusion-migrate')
+  const migDirA = path.join(root, 'mig-a')
+  const migDirB = path.join(root, 'mig-b')
+  for (const dir of [migDirA, migDirB]) await fsp.mkdir(dir, { recursive: true })
+  const pMigA = new FakePersistence(), rMigA = new FakeRegistry()
+  const pMigB = new FakePersistence(), rMigB = new FakeRegistry()
+  await rMigA.create(migDirA, 'Exclusion Migration')
+  await rMigB.create(migDirB, 'Exclusion Migration')
+  const live = new Set()
+  const migCtxB = makeCtx(pMigB, rMigB)
+  const baseGet = migCtxB.get.bind(migCtxB)
+  migCtxB.get = name => (
+    name === 'agents' || name === 'sessions'
+      ? { get: id => live.has(id) }
+      : baseGet(name)
+  )
+  const migA = makeEngine({
+    ctx: makeCtx(pMigA, rMigA),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-mig-a'), syncDir: sharedM, deviceName: 'MigA' },
+    log,
+  })
+  const migB = makeEngine({
+    ctx: migCtxB,
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-mig-b'), syncDir: sharedM, deviceName: 'MigB' },
+    log,
+  })
+  await migA.init()
+  await migB.init()
+  const keyMig = Object.keys(migA.state.workspaces)[0]
+  assert.ok(migB.state.workspaces[keyMig] !== undefined)
+  pMigA.addSession('mig-1', migDirA, [{ type: 'user/message', text: 'one' }])
+  await migA.sync('mig-a1')
+  await migB.sync('mig-b1')
+  assert.equal(pMigB.sessions.get('mig-1').events.length, 1)
+
+  // State from before the new semantics: excluded flag but the local copy is
+  // still present. The next reconcile pass removes it and keeps the tombstone.
+  migB.state.workspaces[keyMig].excluded = true
+  await migB.persistState()
+  await migB.sync('mig-legacy-excluded')
+  assert.equal(migB.state.workspaces[keyMig].detached, true)
+  assert.equal(migB.state.workspaces[keyMig].excluded, true)
+  assert.equal(pMigB.sessions.has('mig-1'), false)
+  assert.equal((await migB.workspaceSyncStates()).some(item => item.key === keyMig), false)
+
+  // Include restores the workspace, then excluding while the session is live
+  // must keep the workspace hidden and retry the session deletion later.
+  assert.equal((await migB.setWorkspaceExcluded(keyMig, false)).ok, true)
+  await migA.sync('mig-a2')
+  await migB.sync('mig-b2')
+  assert.equal(pMigB.sessions.get('mig-1').events.length, 1)
+  live.add('mig-1')
+  const liveExclude = await migB.setWorkspaceExcluded(keyMig, true)
+  assert.equal(liveExclude.ok, true)
+  assert.equal(liveExclude.removed, true)
+  assert.equal(liveExclude.pending, 1)
+  assert.equal(pMigB.sessions.has('mig-1'), true)
+  assert.equal(migB.state.workspaces[keyMig].detached, true)
+  assert.equal(migB.state.workspaces[keyMig].excluded, true)
+  assert.equal(migB.state.workspaces[keyMig].detachPending, true)
+  await migB.sync('mig-live-still-open')
+  assert.equal(pMigB.sessions.has('mig-1'), true)
+  live.delete('mig-1')
+  await migB.sync('mig-live-finished')
+  assert.equal(pMigB.sessions.has('mig-1'), false)
+  assert.equal(migB.state.workspaces[keyMig].detachPending, false)
+  assert.equal(migB.state.workspaces[keyMig].detached, true)
+  assert.equal(migB.state.workspaces[keyMig].excluded, true)
+  console.log('participant exclusion migration + deferred live purge ok')
+}
+
+// ── Participant purge clears the same local DSH artifacts as a thorough delete ──
+{
+  const sharedClean = path.join(root, 'shared-cleanup')
+  const cleanDirA = path.join(root, 'clean-a')
+  const cleanDirB = path.join(root, 'clean-b')
+  const cleanOther = path.join(root, 'clean-other')
+  for (const dir of [cleanDirA, cleanDirB, cleanOther]) await fsp.mkdir(dir, { recursive: true })
+  const pCleanA = new FakePersistence()
+  const rCleanA = new FakeRegistry()
+  const pCleanB = new FakePersistence()
+  const rCleanB = new FakeRegistry()
+  const cacheCleanB = new FakeProjectionCache()
+  await rCleanA.create(cleanDirA, 'Cleanup Project')
+  await rCleanB.create(cleanDirB, 'Cleanup Project')
+  const cleanA = makeEngine({
+    ctx: makeCtx(pCleanA, rCleanA),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-clean-a'), syncDir: sharedClean, deviceName: 'CleanA' },
+    log,
+  })
+  const cleanB = makeEngine({
+    ctx: makeCtx(pCleanB, rCleanB, cacheCleanB),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-clean-b'), syncDir: sharedClean, deviceName: 'CleanB' },
+    log,
+  })
+  await cleanA.init()
+  await cleanB.init()
+  const keyClean = Object.keys(cleanA.state.workspaces)[0]
+  assert.equal(Object.keys(cleanB.state.workspaces)[0], keyClean)
+  pCleanA.addSession('clean-1', cleanDirA, [{ type: 'user/message', text: 'cleanup' }])
+  await cleanA.sync('clean-a1')
+  await cleanB.sync('clean-b1')
+  assert.ok(pCleanB.sessions.has('clean-1'))
+  cacheCleanB.records.set('clean-1', { identity: {}, rows: {} })
+  rCleanB.archived.push('clean-1')
+  rCleanB.pinned.push('clean-1')
+
+  const cleanStart = await cleanA.closeWorkspace(keyClean)
+  assert.equal(cleanStart.ok, true)
+  await cleanB.sync('clean-b-seal')
+  await cleanA.sync('clean-a-commit')
+  await cleanB.sync('clean-b-ack')
+  await cleanA.sync('clean-a-closed')
+
+  // A delegated child with a different cwd still belongs to the removed set.
+  pCleanB.addSession('clean-child', cleanOther, [{ type: 'user/message', text: 'child' }])
+  pCleanB.sessions.get('clean-child').header.parentSession = 'clean-1'
+  cacheCleanB.records.set('clean-child', { identity: {}, rows: {} })
+  rCleanB.pinned.push('clean-child')
+  const cleanRefreshesBefore = rCleanB.headerIndexRefreshes
+  const originalCleanDelete = rCleanB.delete.bind(rCleanB)
+  let failCleanDelete = true
+  rCleanB.delete = async id => {
+    if (failCleanDelete) {
+      failCleanDelete = false
+      throw new Error('simulated registry failure')
+    }
+    return originalCleanDelete(id)
+  }
+  await cleanB.sync('clean-b-purge')
+  const cleanDirBReal = await fsp.realpath(cleanDirB)
+
+  assert.equal(pCleanB.sessions.has('clean-1'), false)
+  assert.equal(pCleanB.sessions.has('clean-child'), false)
+  assert.equal(cacheCleanB.records.has('clean-1'), false)
+  assert.equal(cacheCleanB.records.has('clean-child'), false)
+  assert.deepEqual([...rCleanB.archived], [])
+  assert.deepEqual([...rCleanB.pinned], [])
+  assert.ok(rCleanB.headerIndexRefreshes > cleanRefreshesBefore)
+  assert.equal(cleanB.state.workspaces[keyClean]?.detached, true)
+  assert.equal(cleanB.state.workspaces[keyClean]?.detachPending, true)
+  assert.equal(rCleanB.list().some(workspace => workspace.path === cleanDirBReal), true)
+  await cleanB.sync('clean-b-purge-retry')
+  assert.equal(rCleanB.list().some(workspace => workspace.path === cleanDirBReal), false)
+  assert.equal(cleanB.state.workspaces[keyClean], undefined)
+  assert.deepEqual(Object.keys(cleanB.state.workspaces), [], 'the failed unregister retry must not leave a fresh key for the same workspace')
+  assert.equal(await pathExists(pCleanB.dir), false)
+  const cleanBDevice = safeSegment(cleanB.state.deviceId)
+  const cleanBShared = async name => JSON.parse(await fsp.readFile(
+    path.join(sharedClean, 'meta', name, `${cleanBDevice}.json`),
+    'utf8',
+  ))
+  assert.equal((await cleanBShared('workspaces')).workspaces.some(item => item.key === keyClean), false)
+  const cleanBCatalog = await cleanBShared('catalog')
+  assert.equal(Object.hasOwn(cleanBCatalog.sessions, 'clean-1'), false)
+  assert.equal(Object.hasOwn(cleanBCatalog.sessions, 'clean-child'), false)
+  const cleanBAcks = await cleanBShared('acks')
+  assert.equal(Object.keys(cleanBAcks.acks).some(key => key.endsWith('/clean-1') || key.endsWith('/clean-child')), false)
+  assert.deepEqual((await cleanBShared('exclusions')).excluded, [])
+  // The only intentional per-session leftovers are the unarchive LWW stamps.
+  const cleanBArchive = await cleanBShared('archive')
+  assert.equal(cleanBArchive.records['clean-1']?.archived, false)
+  assert.equal(cleanB.state.archiveRecords['clean-1']?.archived, false)
+  console.log('participant purge clears projection/pin/lineage/header-index/empty project dir ok')
+}
+
+// A nested workspace blocks the local purge, matching the migration plugin's delete guard.
+{
+  const sharedNested = path.join(root, 'shared-nested')
+  const nestedRoot = path.join(root, 'nested-root')
+  const nestedChild = path.join(nestedRoot, 'child')
+  await fsp.mkdir(nestedChild, { recursive: true })
+  const pNested = new FakePersistence()
+  const rNested = new FakeRegistry()
+  await rNested.create(nestedRoot, 'Nested Root')
+  await rNested.create(nestedChild, 'Nested Child')
+  const nestedEngine = makeEngine({
+    ctx: makeCtx(pNested, rNested),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-nested'), syncDir: sharedNested },
+    log,
+  })
+  await nestedEngine.init()
+  const nestedRootReal = await fsp.realpath(nestedRoot)
+  const nestedKey = Object.keys(nestedEngine.state.workspaces)
+    .find(key => nestedEngine.state.workspaces[key].path === nestedRootReal)
+  assert.ok(typeof nestedKey === 'string')
+  pNested.addSession('nested-1', nestedRoot, [{ type: 'user/message', text: 'nested' }])
+  const nestedResult = await nestedEngine.purgeClosedWorkspace(
+    nestedKey,
+    { owner: 'other-device', ownerName: 'Owner', closedAt: new Date().toISOString() },
+    { keepRecord: true },
+  )
+  assert.match(nestedResult.blocked ?? '', /其它工作区/)
+  assert.equal(pNested.sessions.has('nested-1'), true)
+  assert.equal(rNested.list().some(workspace => workspace.path === nestedRootReal), true)
+  const rootBlock = await nestedEngine.workspacePurgeBlockReason(
+    { path: path.parse(root).root },
+    rNested,
+  )
+  assert.match(rootBlock ?? '', /根目录/)
+  console.log('nested workspace blocks participant purge ok')
+}
+
+// A participant's local exclusion marker is a rejoin ticket, not permanent
+// state: once the creator closes or reopens the set, the participant forgets
+// it and a later open workspace is adopted as a fresh participant.
+{
+  const checkExcludedParticipantRejoin = async (name, observeClosed) => {
+    const sharedEx = path.join(root, `shared-${name}`)
+    const exDirA = path.join(root, `${name}-a`)
+    const exDirB = path.join(root, `${name}-b`)
+    for (const dir of [exDirA, exDirB]) await fsp.mkdir(dir, { recursive: true })
+    const pExA = new FakePersistence(), rExA = new FakeRegistry()
+    const pExB = new FakePersistence(), rExB = new FakeRegistry()
+    await rExA.create(exDirA, name)
+    await rExB.create(exDirB, name)
+    const exA = makeEngine({
+      ctx: makeCtx(pExA, rExA),
+      config: { defaultWorkspaceClosed: false, stateDir: path.join(root, `state-${name}-a`), syncDir: sharedEx, deviceName: `${name} A` },
+      log,
+    })
+    const exB = makeEngine({
+      ctx: makeCtx(pExB, rExB),
+      config: { defaultWorkspaceClosed: false, stateDir: path.join(root, `state-${name}-b`), syncDir: sharedEx, deviceName: `${name} B` },
+      log,
+    })
+    await exA.init()
+    await exB.init()
+    const keyEx = Object.keys(exA.state.workspaces)[0]
+    assert.ok(exB.state.workspaces[keyEx] !== undefined)
+    pExA.addSession(`${name}-1`, exDirA, [{ type: 'user/message', text: 'one' }])
+    await exA.sync(`${name}-a1`)
+    await exB.sync(`${name}-b1`)
+    assert.equal((await exB.setWorkspaceExcluded(keyEx, true)).ok, true)
+    assert.equal(exB.state.workspaces[keyEx]?.excluded, true)
+    assert.equal(exB.state.workspaces[keyEx]?.detached, true)
+    assert.equal((await exA.closeWorkspace(keyEx)).ok, true)
+    if (observeClosed) {
+      await exB.sync(`${name}-b-closed`)
+      assert.equal(exB.state.workspaces[keyEx], undefined)
+    }
+    assert.equal((await exA.reopenWorkspace(keyEx)).ok, true)
+    await exA.sync(`${name}-a-reopen`)
+    await exB.sync(`${name}-b-rejoin`)
+    await exA.sync(`${name}-a-resend`)
+    await exB.sync(`${name}-b-rejoin-import`)
+    assert.ok(exB.state.workspaces[keyEx] !== undefined)
+    assert.equal(exB.state.workspaces[keyEx].excluded, undefined)
+    assert.equal(exB.state.workspaces[keyEx].detached, undefined)
+    assert.equal(pExB.sessions.get(`${name}-1`)?.events.length, 1)
+    const exclusionDoc = JSON.parse(await fsp.readFile(
+      path.join(sharedEx, 'meta', 'exclusions', `${safeSegment(exB.state.deviceId)}.json`),
+      'utf8',
+    ))
+    assert.deepEqual(exclusionDoc.excluded, [])
+  }
+  await checkExcludedParticipantRejoin('excluded-rejoin', true)
+  await checkExcludedParticipantRejoin('excluded-reopen', false)
+  console.log('participant local exclusion marker is forgotten on close/reopen ok')
+}
 
 // ── Workspace creator ownership and creator-managed close / reopen ──────────
 // A puts a workspace into sync first, so A owns that set. Only A may close it.
@@ -893,17 +1227,17 @@ const rLC = new FakeRegistry()
 await rLA.create(lifeA, 'Shared Project')
 await rLB.create(lifeB, 'Shared Project')
 await rLC.create(lifeC, 'Shared Project')
-const lla = new SyncEngine({
+const lla = makeEngine({
   ctx: makeCtx(pLA, rLA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-life-a'), syncDir: sharedL, deviceName: 'A' },
   log,
 })
-const llb = new SyncEngine({
+const llb = makeEngine({
   ctx: makeCtx(pLB, rLB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-life-b'), syncDir: sharedL, deviceName: 'B' },
   log,
 })
-const llc = new SyncEngine({
+const llc = makeEngine({
   ctx: makeCtx(pLC, rLC),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-life-c'), syncDir: sharedL, deviceName: 'C' },
   log,
@@ -1173,12 +1507,12 @@ const rNC = new FakeRegistry()
 await rNA.create(lateA, 'Late Project')
 await rNB.create(lateB, 'Late Project')
 await rNC.create(lateC, 'Late Project')
-const na = new SyncEngine({
+const na = makeEngine({
   ctx: makeCtx(pNA, rNA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-late-a'), syncDir: sharedLate, deviceName: 'A' },
   log,
 })
-const nb = new SyncEngine({
+const nb = makeEngine({
   ctx: makeCtx(pNB, rNB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-late-b'), syncDir: sharedLate, deviceName: 'B' },
   log,
@@ -1200,7 +1534,7 @@ assert.equal(na.state.gcRemoved > 0, true)
 assert.equal(pNB.sessions.get('late-1').events.length, 3)
 
 // C installs after the increments are gone.
-const nc = new SyncEngine({
+const nc = makeEngine({
   ctx: makeCtx(pNC, rNC),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-late-c'), syncDir: sharedLate, deviceName: 'C' },
   log,
@@ -1243,12 +1577,12 @@ const pLZB = new FakePersistence()
 const rLZB = new FakeRegistry()
 await rLZA.create(lzA, 'Lease Project')
 await rLZB.create(lzB, 'Lease Project')
-const lza = new SyncEngine({
+const lza = makeEngine({
   ctx: makeCtx(pLZA, rLZA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz-a'), syncDir: sharedLZ, deviceName: 'A' },
   log,
 })
-const lzb = new SyncEngine({
+const lzb = makeEngine({
   ctx: makeCtx(pLZB, rLZB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz-b'), syncDir: sharedLZ, deviceName: 'B' },
   log,
@@ -1323,12 +1657,12 @@ const pLZ2B = new FakePersistence()
 const rLZ2B = new FakeRegistry()
 await rLZ2A.create(lz2A, 'Lease Close Project')
 await rLZ2B.create(lz2B, 'Lease Close Project')
-const lz2a = new SyncEngine({
+const lz2a = makeEngine({
   ctx: makeCtx(pLZ2A, rLZ2A),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz2-a'), syncDir: sharedLZ2, deviceName: 'A' },
   log,
 })
-const lz2b = new SyncEngine({
+const lz2b = makeEngine({
   ctx: makeCtx(pLZ2B, rLZ2B),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lz2-b'), syncDir: sharedLZ2, deviceName: 'B' },
   log,
@@ -1361,12 +1695,12 @@ const pArchB = new FakePersistence()
 const rArchB = new FakeRegistry()
 await rArchA.create(arDirA, 'Archive Project')
 await rArchB.create(arDirB, 'Archive Project')
-const archA = new SyncEngine({
+const archA = makeEngine({
   ctx: makeCtx(pArchA, rArchA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
   log,
 })
-const archB = new SyncEngine({
+const archB = makeEngine({
   ctx: makeCtx(pArchB, rArchB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ar-b'), syncDir: sharedAR, deviceName: 'B' },
   log,
@@ -1413,7 +1747,7 @@ assert.equal(rArchB.archivedSessionIds.includes('arch-1'), true)
 // state must not treat its stale archive as a fresh local action.
 await rArchB.unarchiveSession('arch-1')
 await archB.sync('arch-b-unarchive-2')
-const archAReload = new SyncEngine({
+const archAReload = makeEngine({
   ctx: makeCtx(pArchA, rArchA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-ar-a'), syncDir: sharedAR, deviceName: 'A' },
   log,
@@ -1443,12 +1777,12 @@ const pCfB = new FakePersistence()
 const rCfB = new FakeRegistry()
 await rCfA.create(cfDirA, 'Conflict Close')
 await rCfB.create(cfDirB, 'Conflict Close')
-const cfA = new SyncEngine({
+const cfA = makeEngine({
   ctx: makeCtx(pCfA, rCfA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-cf-a'), syncDir: sharedCF, deviceName: 'A' },
   log,
 })
-const cfB = new SyncEngine({
+const cfB = makeEngine({
   ctx: makeCtx(pCfB, rCfB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-cf-b'), syncDir: sharedCF, deviceName: 'B' },
   log,
@@ -1486,12 +1820,12 @@ const pSwB = new FakePersistence()
 const rSwB = new FakeRegistry()
 await rSwA.create(swDirA, 'Seal Write')
 await rSwB.create(swDirB, 'Seal Write')
-const swA = new SyncEngine({
+const swA = makeEngine({
   ctx: makeCtx(pSwA, rSwA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-sw-a'), syncDir: sharedSW, deviceName: 'A' },
   log,
 })
-const swB = new SyncEngine({
+const swB = makeEngine({
   ctx: makeCtx(pSwB, rSwB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-sw-b'), syncDir: sharedSW, deviceName: 'B' },
   log,
@@ -1535,12 +1869,12 @@ const pRwB = new FakePersistence()
 const rRwB = new FakeRegistry()
 await rRwA.create(rwDirA, 'Reopen Closing')
 await rRwB.create(rwDirB, 'Reopen Closing')
-const rwA = new SyncEngine({
+const rwA = makeEngine({
   ctx: makeCtx(pRwA, rRwA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-rw-a'), syncDir: sharedRW, deviceName: 'A' },
   log,
 })
-const rwB = new SyncEngine({
+const rwB = makeEngine({
   ctx: makeCtx(pRwB, rRwB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-rw-b'), syncDir: sharedRW, deviceName: 'B' },
   log,
@@ -1578,12 +1912,12 @@ const pKpB = new FakePersistence()
 const rKpB = new FakeRegistry()
 await rKpA.create(kpDirA, 'Known Peers')
 await rKpB.create(kpDirB, 'Known Peers')
-const kpA = new SyncEngine({
+const kpA = makeEngine({
   ctx: makeCtx(pKpA, rKpA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-kp-a'), syncDir: sharedKP, deviceName: 'A' },
   log,
 })
-const kpB = new SyncEngine({
+const kpB = makeEngine({
   ctx: makeCtx(pKpB, rKpB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-kp-b'), syncDir: sharedKP, deviceName: 'B' },
   log,
@@ -1642,12 +1976,12 @@ lgCtxB.waterfall = async (name, _payload, next) => {
   if (name === 'workspace/session-activity') return lgActive ? [{ kind: 'turn' }] : []
   return next()
 }
-const lgA = new SyncEngine({
+const lgA = makeEngine({
   ctx: lgCtxA,
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lg-a'), syncDir: sharedLG, deviceName: 'A' },
   log,
 })
-const lgB = new SyncEngine({
+const lgB = makeEngine({
   ctx: lgCtxB,
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lg-b'), syncDir: sharedLG, deviceName: 'B' },
   log,
@@ -1746,12 +2080,12 @@ lpCtxB.get = (name) => {
   }
   return lpBaseGet(name)
 }
-const lpA = new SyncEngine({
+const lpA = makeEngine({
   ctx: lpCtxA,
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lp-a'), syncDir: sharedLP, deviceName: 'A' },
   log,
 })
-const lpB = new SyncEngine({
+const lpB = makeEngine({
   ctx: lpCtxB,
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-lp-b'), syncDir: sharedLP, deviceName: 'B' },
   log,
@@ -1837,12 +2171,12 @@ const pP0B = new FakePersistence()
 const rP0B = new FakeRegistry()
 await rP0A.create(p0DirA, 'Overlap P0')
 await rP0B.create(p0DirB, 'Overlap P0')
-const p0A = new SyncEngine({
+const p0A = makeEngine({
   ctx: makeCtx(pP0A, rP0A),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-p0-a'), syncDir: sharedP0, deviceName: 'A' },
   log,
 })
-const p0B = new SyncEngine({
+const p0B = makeEngine({
   ctx: makeCtx(pP0B, rP0B),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-p0-b'), syncDir: sharedP0, deviceName: 'B' },
   log,
@@ -1913,12 +2247,12 @@ const pBcB = new FakePersistence()
 const rBcB = new FakeRegistry()
 await rBcA.create(bcDirA, 'Become Excluded')
 await rBcB.create(bcDirB, 'Become Excluded')
-const bcA = new SyncEngine({
+const bcA = makeEngine({
   ctx: makeCtx(pBcA, rBcA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-bc-a'), syncDir: sharedBC, deviceName: 'A' },
   log,
 })
-const bcB = new SyncEngine({
+const bcB = makeEngine({
   ctx: makeCtx(pBcB, rBcB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-bc-b'), syncDir: sharedBC, deviceName: 'B' },
   log,
@@ -1932,7 +2266,7 @@ await bcB.sync('bc-b1')
 assert.equal((await bcB.setWorkspaceExcluded(keyBC, true)).ok, true)
 pBcA.appendEvents('bc-1', [{ type: 'user/message', text: 'while B excluded' }])
 await bcA.sync('bc-a2')
-assert.equal(pBcB.sessions.get('bc-1').events.length, 1)
+assert.equal(pBcB.sessions.has('bc-1'), false)
 const bcTakeover = await bcB.becomeCreator(keyBC)
 assert.equal(bcTakeover.ok, true)
 await bcA.sync('bc-a3')
@@ -1953,12 +2287,12 @@ const pDmB = new FakePersistence()
 const rDmB = new FakeRegistry()
 await rDmA.create(dmDirA, 'Dormant Unsent')
 await rDmB.create(dmDirB, 'Dormant Unsent')
-const dmA = new SyncEngine({
+const dmA = makeEngine({
   ctx: makeCtx(pDmA, rDmA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-dm-a'), syncDir: sharedDM, deviceName: 'A' },
   log,
 })
-const dmB = new SyncEngine({
+const dmB = makeEngine({
   ctx: makeCtx(pDmB, rDmB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-dm-b'), syncDir: sharedDM, deviceName: 'B' },
   log,
@@ -2018,12 +2352,12 @@ const pHxB = new FakePersistence()
 const rHxB = new FakeRegistry()
 await rHxA.create(hxDirA, 'Hidden Excluded')
 await rHxB.create(hxDirB, 'Hidden Excluded')
-const hxA = new SyncEngine({
+const hxA = makeEngine({
   ctx: makeCtx(pHxA, rHxA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-hx-a'), syncDir: sharedHX, deviceName: 'A' },
   log,
 })
-const hxB = new SyncEngine({
+const hxB = makeEngine({
   ctx: makeCtx(pHxB, rHxB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-hx-b'), syncDir: sharedHX, deviceName: 'B' },
   log,
@@ -2038,12 +2372,6 @@ await hxA.closeWorkspace(keyHX)
 await hxB.sync('hx-b-closing')
 let hxState = (await hxB.workspaceSyncStates()).find(item => item.key === keyHX)
 assert.equal(hxState?.hidden, true)
-const hxExclude = await hxB.setWorkspaceExcluded(keyHX, true)
-assert.equal(hxExclude.ok, true)
-hxState = (await hxB.workspaceSyncStates()).find(item => item.key === keyHX)
-assert.equal(hxState?.excluded, true)
-assert.equal(hxState?.hidden, false)
-assert.deepEqual(hxState?.hiddenSessionIds, [])
 // The closing hold now resolves from persistence too when no export cursor
 // exists yet (an unexported session must not bypass the pre-step gate).
 const hxExportEntry = hxB.state.export['hx-1']
@@ -2051,12 +2379,23 @@ delete hxB.state.export['hx-1']
 assert.equal(await hxB.isSessionClosingHold('hx-1'), true)
 hxB.state.export['hx-1'] = hxExportEntry
 // detachPending fallback must never outrank a live workspace with the same path.
+const hxLocalPath = hxB.state.workspaces[keyHX].path
 hxB.state.workspaces['zz-old-pending'] = {
   ...hxB.state.workspaces[keyHX], detached: true, detachPending: true,
 }
 assert.equal(await hxB.keyForCwd(hxB.state.workspaces[keyHX].path), keyHX)
 delete hxB.state.workspaces['zz-old-pending']
-console.log('closing excluded stays visible ok')
+// A participant opting out while the creator is closing still removes its
+// local copy at once; the creator's close drain no longer waits for it.
+const hxExclude = await hxB.setWorkspaceExcluded(keyHX, true)
+assert.equal(hxExclude.ok, true)
+assert.equal(hxExclude.removed, true)
+assert.equal(pHxB.sessions.has('hx-1'), false)
+assert.equal(rHxB.list().some(workspace => workspace.path === hxLocalPath), false)
+assert.equal((await hxB.workspaceSyncStates()).some(item => item.key === keyHX), false)
+assert.equal(hxB.state.workspaces[keyHX].detached, true)
+assert.equal(hxB.state.workspaces[keyHX].excluded, true)
+console.log('participant exclude during closing removes local workspace ok')
 
 // ── Three machines diverging from the same point all converge by sync ─────
 const sharedF3 = path.join(root, 'shared-conflict-three')
@@ -2065,7 +2404,7 @@ for (const dir of dirsF3) await fsp.mkdir(dir, { recursive: true })
 const r3 = dirsF3.map((dir, index) => new FakeRegistry())
 for (const [index, registry] of r3.entries()) await registry.create(dirsF3[index], 'Conflict Three')
 const p3 = [new FakePersistence(), new FakePersistence(), new FakePersistence()]
-const e3 = p3.map((persistence, index) => new SyncEngine({
+const e3 = p3.map((persistence, index) => makeEngine({
   ctx: makeCtx(persistence, r3[index]),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, `state-f3-${index}`), syncDir: sharedF3, deviceName: `F3-${index}` },
   log,
@@ -2107,7 +2446,7 @@ const rDef = new FakeRegistry()
 await rDef.create(dirDef, 'Default Closed')
 const pDef = new FakePersistence()
 pDef.addSession('def-1', dirDef, [{ type: 'user/message', text: 'local before plugin install' }])
-const eDef = new SyncEngine({
+const eDef = makeEngine({
   ctx: makeCtx(pDef, rDef),
   config: {
     stateDir: path.join(root, 'state-default-closed'),
@@ -2151,7 +2490,7 @@ const dirTitleNew = path.join(root, 'title-new')
 for (const dir of [dirTitleOld, dirTitleNew]) await fsp.mkdir(dir, { recursive: true })
 const rTitleOld = new FakeRegistry(); await rTitleOld.create(dirTitleOld, 'SameTitle')
 const pTitleOld = new FakePersistence()
-const eTitleOld = new SyncEngine({
+const eTitleOld = makeEngine({
   ctx: makeCtx(pTitleOld, rTitleOld),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-title-old'), syncDir: sharedTitle },
   log,
@@ -2164,7 +2503,7 @@ const titleOldKey = Object.keys(eTitleOld.state.workspaces)[0]
 const rTitleNew = new FakeRegistry(); await rTitleNew.create(dirTitleNew, 'SameTitle')
 const pTitleNew = new FakePersistence()
 pTitleNew.addSession('title-new-1', dirTitleNew, [{ type: 'user/message', text: 'new machine' }])
-const eTitleNew = new SyncEngine({
+const eTitleNew = makeEngine({
   ctx: makeCtx(pTitleNew, rTitleNew),
   config: {
     stateDir: path.join(root, 'state-title-new'),
@@ -2198,12 +2537,12 @@ const pLegB = new FakePersistence()
 const rLegB = new FakeRegistry()
 await rLegA.create(legDirA, 'Legacy Ack')
 await rLegB.create(legDirB, 'Legacy Ack')
-const legA = new SyncEngine({
+const legA = makeEngine({
   ctx: makeCtx(pLegA, rLegA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-leg-a'), syncDir: sharedLEG, deviceName: 'A' },
   log,
 })
-const legB = new SyncEngine({
+const legB = makeEngine({
   ctx: makeCtx(pLegB, rLegB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-leg-b'), syncDir: sharedLEG, deviceName: 'B' },
   log,
@@ -2262,12 +2601,12 @@ const pArcB = new FakePersistence()
 const rArcB = new FakeRegistry()
 await rArcA.create(arcDirA, 'Archive Purge')
 await rArcB.create(arcDirB, 'Archive Purge')
-const arcA = new SyncEngine({
+const arcA = makeEngine({
   ctx: makeCtx(pArcA, rArcA),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-arc-a'), syncDir: sharedARC, deviceName: 'A' },
   log,
 })
-const arcB = new SyncEngine({
+const arcB = makeEngine({
   ctx: makeCtx(pArcB, rArcB),
   config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-arc-b'), syncDir: sharedARC, deviceName: 'B' },
   log,
@@ -2315,17 +2654,17 @@ console.log('purge archive unarchive LWW ok')
   await rPVA.create(pvA, 'Protocol Project')
   await rPVB.create(pvB, 'Protocol Project')
   await rPVC.create(pvC, 'Protocol Project')
-  const pva = new SyncEngine({
+  const pva = makeEngine({
     ctx: makeCtx(pPVA, rPVA),
     config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pv-a'), syncDir: sharedPV, deviceName: 'PVA' },
     log, protocolVersion: 1,
   })
-  const pvb = new SyncEngine({
+  const pvb = makeEngine({
     ctx: makeCtx(pPVB, rPVB),
     config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pv-b'), syncDir: sharedPV, deviceName: 'PVB' },
     log, protocolVersion: 1,
   })
-  const pvc = new SyncEngine({
+  const pvc = makeEngine({
     ctx: makeCtx(pPVC, rPVC),
     config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-pv-c'), syncDir: sharedPV, deviceName: 'PVC' },
     log, protocolVersion: 1,
@@ -2374,6 +2713,272 @@ console.log('purge archive unarchive LWW ok')
   await pva.sync('pv-a-final-gc')
   assert.equal((await pva.outboxStats()).files, 0)
   console.log('protocol upgrade offline peer catch-up + reclaim ok')
+}
+
+// ── a previous identity of the same machine must not hold back reclamation ──
+{
+  const sharedDup = path.join(root, 'shared-duplicate-identity')
+  const dupA = path.join(root, 'dup-a')
+  const dupB = path.join(root, 'dup-b')
+  await fsp.mkdir(dupA, { recursive: true })
+  await fsp.mkdir(dupB, { recursive: true })
+  const pDA = new FakePersistence(), rDA = new FakeRegistry()
+  const pDB = new FakePersistence(), rDB = new FakeRegistry()
+  await rDA.create(dupA, 'Duplicate Identity')
+  await rDB.create(dupB, 'Duplicate Identity')
+  const da = makeEngine({
+    ctx: makeCtx(pDA, rDA),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-dup-a'), syncDir: sharedDup, deviceName: 'DupA' },
+    log,
+  })
+  const db = makeEngine({
+    ctx: makeCtx(pDB, rDB),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-dup-b'), syncDir: sharedDup, deviceName: 'DupB' },
+    log,
+  })
+  await da.init()
+  await db.init()
+  pDA.addSession('dup-1', dupA, [{ type: 'user/message', text: 'one' }])
+  await da.sync('dup-a-1')
+  await db.sync('dup-b-1')
+  await da.sync('dup-a-gc-1')
+  assert.equal((await da.outboxStats()).files, 0)
+
+  // A legacy record of DupB's previous identity: same platform and name, no
+  // machineId, last seen before the current DupB record was created.
+  const ghostId = 'dev_dup_ghost'
+  const bJoined = Date.parse(db.state.joinedAt)
+  const writeGhost = async (id, lastSeenAt, extra = {}) => {
+    await fsp.writeFile(
+      path.join(sharedDup, 'meta', 'devices', `${safeSegment(id)}.json`),
+      `${JSON.stringify({
+        v: 1,
+        id,
+        name: db.deviceName,
+        platform: process.platform,
+        pluginVersion: db.pluginVersion,
+        protocolVersion: PROTOCOL_VERSION,
+        joinedAt: new Date(bJoined - 120_000).toISOString(),
+        lastSeenAt: new Date(lastSeenAt).toISOString(),
+        ...extra,
+      })}\n`,
+    )
+  }
+  await writeGhost(ghostId, bJoined - 60_000)
+  const ghostStatus = await da.status()
+  assert.equal(
+    ghostStatus.peers.find(peer => peer.id === ghostId)?.superseded,
+    true,
+    'the previous identity must be reported as superseded',
+  )
+  const ambiguousForget = await da.forgetDevice(db.deviceName)
+  assert.equal(ambiguousForget.ok, false)
+  assert.match(ambiguousForget.text, /dev_dup_ghost/u)
+  assert.match(ambiguousForget.text, /旧身份/u)
+
+  pDA.appendEvents('dup-1', [{ type: 'user/message', text: 'two' }])
+  await da.sync('dup-a-2')
+  await db.sync('dup-b-2')
+  await da.sync('dup-a-gc-2')
+  assert.equal((await da.outboxStats()).files, 0,
+    'a dead previous identity of the same machine must not block reclaim')
+  assert.equal(da.state.knownPeers.includes(ghostId), false)
+
+  // A second record of the same name that was seen after DupB appeared could
+  // be a live parallel installation; it must still count as a participant.
+  const liveId = 'dev_dup_live'
+  await writeGhost(liveId, Date.now())
+  pDA.appendEvents('dup-1', [{ type: 'user/message', text: 'three' }])
+  await da.sync('dup-a-3')
+  await db.sync('dup-b-3')
+  await da.sync('dup-a-gc-3')
+  assert.equal(da.state.knownPeers.includes(liveId), true,
+    'a recently active same-machine identity stays in the quorum')
+  assert.ok((await da.outboxStats()).files > 0,
+    'the live duplicate must keep waiting for its ACK')
+  console.log('duplicate machine identity reclaim quarantine ok')
+}
+
+// ── Imported session titles are seeded into the cold-list projection cache ──
+{
+  const sharedT = path.join(root, 'shared-title-seed')
+  const dirT = path.join(root, 'title-seed')
+  await fsp.mkdir(dirT, { recursive: true })
+  const pTA = new FakePersistence()
+  const rTA = new FakeRegistry()
+  await rTA.create(dirT, 'Title Seed')
+  const eTA = makeEngine({
+    ctx: makeCtx(pTA, rTA),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-title-a'), syncDir: sharedT },
+    log,
+  })
+  await eTA.init()
+  pTA.addSession('title-1', dirT, [
+    { type: 'user/message', text: 'hello from A' },
+    { type: 'session/title', data: { title: 'Seeded title', messageSeqs: [0], source: { kind: 'fallback' } } },
+  ])
+  await eTA.sync('title-a-export')
+
+  const pTB = new FakePersistence()
+  const rTB = new FakeRegistry()
+  const cacheTB = new FakeProjectionCache()
+  const eTB = makeEngine({
+    ctx: makeCtx(pTB, rTB, cacheTB),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-title-b'), syncDir: sharedT },
+    log,
+  })
+  // init imports through persistence but does not run the repair pass; the
+  // title must already be usable by the cold sidebar list.
+  await eTB.init()
+  assert.equal(pTB.sessions.has('title-1'), true)
+  const seeded = cacheTB.records.get('title-1')
+  assert.equal(seeded?.rows?.title?.val, 'Seeded title')
+  assert.equal(seeded?.rows?.title?.seq, 2)
+
+  // Opening a session flushes it even when no event was appended.
+  let flushSchedules = 0
+  const originalSchedule = eTB.scheduleFlushSync.bind(eTB)
+  eTB.scheduleFlushSync = () => { flushSchedules += 1 }
+  await eTB.sessionFlushed('title-1')
+  assert.equal(flushSchedules, 0, 'opening an unchanged session must not schedule sync')
+  pTB.appendEvents('title-1', [{ type: 'user/message', text: 'new event' }])
+  await eTB.sessionFlushed('title-1')
+  assert.equal(flushSchedules, 1, 'a longer durable log still schedules sync')
+  eTB.scheduleFlushSync = originalSchedule
+
+  // Existing imported sessions without a cache record are repaired.
+  pTB.addSession('title-legacy', dirT, [
+    { type: 'user/message', text: 'legacy' },
+    { type: 'session/title', data: { title: 'Legacy title', messageSeqs: [0], source: { kind: 'fallback' } } },
+  ])
+  await eTB.repairProjectionTitles()
+  assert.equal(cacheTB.records.get('title-legacy')?.rows?.title?.val, 'Legacy title')
+  console.log('title projection seeding and flush gate ok')
+}
+
+// ── Moving a session to a workspace without sync retracts peer copies ──────
+{
+  const sharedR = path.join(root, 'shared-session-removal')
+  const dirR1 = path.join(root, 'removal-one')
+  const dirR2 = path.join(root, 'removal-two')
+  await fsp.mkdir(dirR1, { recursive: true })
+  await fsp.mkdir(dirR2, { recursive: true })
+  const pRA = new FakePersistence()
+  const rRA = new FakeRegistry()
+  const pRB = new FakePersistence()
+  const rRB = new FakeRegistry()
+  await rRA.create(dirR1, 'Removal One')
+  const eRA = makeEngine({
+    ctx: makeCtx(pRA, rRA),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-removal-a'), syncDir: sharedR },
+    log,
+  })
+  const eRB = makeEngine({
+    ctx: makeCtx(pRB, rRB),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-removal-b'), syncDir: sharedR },
+    log,
+  })
+  await eRA.init()
+  await eRB.init()
+  pRA.addSession('session-removed', dirR1, [{ type: 'user/message', text: 'shared before move' }])
+  await eRA.sync('removal-a-1')
+  await eRB.sync('removal-b-1')
+  assert.equal(pRB.sessions.has('session-removed'), true)
+
+  await rRA.create(dirR2, 'Removal Two')
+  await eRA.refreshWorkspaces()
+  const dirR2Real = await fsp.realpath(dirR2)
+  const keyR2 = Object.entries(eRA.state.workspaces)
+    .find(([, record]) => record.path === dirR2Real)?.[0]
+  assert.ok(typeof keyR2 === 'string')
+  await eRA.setWorkspaceExcluded(keyR2, true)
+  pRA.sessions.get('session-removed').header.cwd = dirR2Real
+  await eRA.sync('removal-a-move')
+  assert.equal(eRA.state.sessionRemovals['session-removed'] !== undefined, true)
+  const catalogA = JSON.parse(await fsp.readFile(eRA.catalogFile(eRA.me), 'utf8'))
+  assert.equal(catalogA.removed['session-removed'] !== undefined, true)
+  assert.equal(catalogA.sessions['session-removed'], undefined)
+
+  await eRB.sync('removal-b-remove')
+  assert.equal(pRB.sessions.has('session-removed'), false)
+  assert.equal(eRB.state.export['session-removed'], undefined)
+
+  // Re-enabling the target publishes the full history again, clearing the
+  // tombstone so the peer can rebuild the session.
+  await eRA.setWorkspaceExcluded(keyR2, false)
+  await eRA.sync('removal-a-include')
+  assert.equal(eRA.state.sessionRemovals['session-removed'], undefined)
+  await eRB.sync('removal-b-reinclude')
+  assert.equal(pRB.sessions.has('session-removed'), true)
+  console.log('session removal propagation ok')
+}
+
+// ── A session imported once and then continued here is not partial just ─────
+// because the peer echoes the new tail back. The process keeps the imported
+// sequence in localSeqById; when the peer imports our export and publishes a
+// newer catalog, that stale cache used to beat the exported sequence and mark
+// the still-live session partial, locking it until the echo could be imported.
+{
+  const sharedStale = path.join(root, 'shared-stale-partial')
+  const dirStale = path.join(root, 'stale-partial-ws')
+  await fsp.mkdir(dirStale, { recursive: true })
+  const pSA = new FakePersistence()
+  const rSA = new FakeRegistry()
+  const pSB = new FakePersistence()
+  const rSB = new FakeRegistry()
+  await rSA.create(dirStale, 'Stale Partial')
+  await rSB.create(dirStale, 'Stale Partial')
+  let liveStaleId
+  const baseCtxA = makeCtx(pSA, rSA)
+  const staleCtxA = {
+    ...baseCtxA,
+    get(name) {
+      if (name === 'agents') return { get: id => (id === liveStaleId ? { id } : undefined) }
+      return baseCtxA.get(name)
+    },
+  }
+  const eSA = makeEngine({
+    ctx: staleCtxA,
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-stale-a'), syncDir: sharedStale },
+    log,
+  })
+  const eSB = makeEngine({
+    ctx: makeCtx(pSB, rSB),
+    config: { defaultWorkspaceClosed: false, stateDir: path.join(root, 'state-stale-b'), syncDir: sharedStale },
+    log,
+  })
+  await eSA.init()
+  await eSB.init()
+  const staleId = 'session-stale-partial'
+  pSB.addSession(staleId, dirStale, [
+    { type: 'user/message', text: 'one' },
+    { type: 'assistant/message', text: 'two' },
+    { type: 'user/message', text: 'three' },
+  ])
+  await eSB.sync('stale-b-create')
+  await eSA.sync('stale-a-import')
+  assert.equal(eSA.localSeqById.get(staleId), 3)
+
+  pSA.appendEvents(staleId, [
+    { type: 'assistant/message', text: 'four' },
+    { type: 'user/message', text: 'five' },
+  ])
+  // The session is running on this machine, so import skips it (including the
+  // peer's old batches and, later, the echo) and localSeqById stays at 3.
+  liveStaleId = staleId
+  await eSA.sync('stale-a-continue')
+  assert.equal(eSA.state.export[staleId].seq, 5)
+  await eSB.sync('stale-b-echo')
+  const staleCatalog = JSON.parse(await fsp.readFile(eSB.catalogFile(eSB.me), 'utf8'))
+  assert.equal(staleCatalog.sessions[staleId].seq, 5)
+  assert.equal(eSA.localSeqById.get(staleId), 3)
+
+  await eSA.sync('stale-a-live')
+  assert.equal(eSA.localSeqById.get(staleId), 3)
+  const staleStatus = await eSA.status()
+  assert.equal(staleStatus.partialSessions.some(item => item.sessionId === staleId), false)
+  assert.equal(eSA.isPartial(staleId), false)
+  console.log('stale import-cache partial guard ok')
 }
 
 console.log('logs', logs.slice(-6))

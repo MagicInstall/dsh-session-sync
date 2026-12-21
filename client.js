@@ -26,10 +26,12 @@ window.__ModuleLoader__.load({
       workspaceClosing: '已关闭同步，等待参与设备封印（还有增量未回传）',
       workspaceClosingWait: '创建者正在关闭此工作区，等活动结束后自动继续',
       workspaceExcludedNote: '已排除',
+      workspaceClosedNote: '待收尾',
       workspaceClosingNote: '关闭中',
       workspaceClosingWaitNote: '等待关闭',
       workspaceOwner: '创建者：{owner}',
       excludeWorkspace: '仅在本机排除同步',
+      excludeWorkspaceRemove: '仅排除本机（移除本机副本）',
       includeWorkspace: '恢复本机同步',
       closeWorkspace: '关闭工作区同步（其他设备删除本地副本）',
       reopenWorkspace: '重新开启同步（先完整上传一次）',
@@ -39,6 +41,8 @@ window.__ModuleLoader__.load({
       closingByOther: '创建者 {owner} 正在关闭同步：等它收齐尚未送达的增量后，本机会移除副本',
       closingWaitByOther: '创建者 {owner} 正在关闭此工作区：当前活动结束后会自动继续',
       excludeDone: '已在本机排除「{title}」',
+      excludeRemovedDone: '已在本机排除「{title}」并移除本机副本',
+      excludeBlocked: '已在本机排除「{title}」，但本机副本未能移除：{reason}',
       includeDone: '已恢复「{title}」在本机的同步',
       closeDone: '已关闭「{title}」的同步；其他设备下次同步时会移除本地副本',
       closeStarted: '已开始关闭「{title}」的同步：等待其他设备回传并确认尚未送达的增量',
@@ -107,7 +111,17 @@ window.__ModuleLoader__.load({
       statusIncrementsDir: '增量目录',
       statusPeerVersionUnknown: '版本未知',
       statusPeerDormant: '休眠',
+      statusPeerSuperseded: '旧身份（同机已更新）',
       statusPeerLastSeen: '最近出现 {time}',
+      relativeJustNow: '刚刚',
+      relativeMinutes: '{count} 分钟前',
+      relativeHours: '{count} 小时前',
+      relativeDay: '1 天前',
+      relativeDays: '{count} 天前',
+      relativeMonth: '1 个月前',
+      relativeMonths: '{count} 个月前',
+      relativeYear: '1 年前',
+      relativeYears: '{count} 年前',
       statusCompatibilityPaused: '插件协议版本不兼容，已暂停同步',
       statusCompatibilityPeer: '{name} v{version} · 协议 v{protocol}（{state}）',
       statusCompatNewer: '协议比本机新',
@@ -182,10 +196,12 @@ window.__ModuleLoader__.load({
       workspaceClosing: 'Sync closed; waiting for participating devices to seal (increments outstanding)',
       workspaceClosingWait: 'The creator is closing this workspace; it will continue after activity ends',
       workspaceExcludedNote: 'Excluded',
+      workspaceClosedNote: 'Wrapping up',
       workspaceClosingNote: 'Closing',
       workspaceClosingWaitNote: 'Waiting',
       workspaceOwner: 'Creator: {owner}',
       excludeWorkspace: 'Exclude on this machine only',
+      excludeWorkspaceRemove: 'Exclude on this machine (remove local copy)',
       includeWorkspace: 'Resume on this machine',
       closeWorkspace: 'Close this workspace for everyone (peers delete copies)',
       reopenWorkspace: 'Reopen sync (full upload first)',
@@ -195,6 +211,8 @@ window.__ModuleLoader__.load({
       closingByOther: 'Its creator {owner} is closing sync: pending increments are being collected first, then this machine drops its copy',
       closingWaitByOther: 'Its creator {owner} is closing this workspace; it will continue after current activity ends',
       excludeDone: 'Excluded "{title}" on this machine',
+      excludeRemovedDone: 'Excluded "{title}" on this machine and removed the local copy',
+      excludeBlocked: 'Excluded "{title}" on this machine, but its local copy could not be removed: {reason}',
       includeDone: 'Resumed "{title}" on this machine',
       closeDone: 'Closed "{title}" for every device; peers remove their copies on their next sync',
       closeStarted: 'Closing "{title}": waiting for peers to return and confirm their pending increments',
@@ -263,7 +281,17 @@ window.__ModuleLoader__.load({
       statusIncrementsDir: 'Increments folder',
       statusPeerVersionUnknown: 'Version unknown',
       statusPeerDormant: 'Dormant',
+      statusPeerSuperseded: 'Old identity (replaced on this machine)',
       statusPeerLastSeen: 'Last seen {time}',
+      relativeJustNow: 'just now',
+      relativeMinutes: '{count} min ago',
+      relativeHours: '{count} hr ago',
+      relativeDay: '1 day ago',
+      relativeDays: '{count} days ago',
+      relativeMonth: '1 month ago',
+      relativeMonths: '{count} months ago',
+      relativeYear: '1 year ago',
+      relativeYears: '{count} years ago',
       statusCompatibilityPaused: 'Plugin protocol versions are incompatible — sync is paused',
       statusCompatibilityPeer: '{name} v{version} · protocol v{protocol} ({state})',
       statusCompatNewer: 'protocol newer than this device',
@@ -528,10 +556,11 @@ window.__ModuleLoader__.load({
     }
 
     const NOTE_ATTRIBUTE = 'data-session-sync-note';
-    // included / closed have no note. The other states get a 3-4 character
-    // note; the full explanation remains in the badge tooltip and menu.
+    // included has no note. The other states get a 3-4 character note; the
+    // full explanation remains in the badge tooltip and menu.
     const STATE_NOTE_KEYS = {
       excluded: 'workspaceExcludedNote',
+      closed: 'workspaceClosedNote',
       closing: 'workspaceClosingNote',
       closingWait: 'workspaceClosingWaitNote',
     };
@@ -547,7 +576,7 @@ window.__ModuleLoader__.load({
         note = document.createElement('span');
         note.setAttribute(NOTE_ATTRIBUTE, '');
         note.style.cssText = 'flex:none;margin-inline-start:1px;font-size:11px;line-height:14px;'
-          + 'color:' + (state === 'excluded'
+          + 'color:' + (state === 'excluded' || state === 'closed'
             ? 'var(--dsw-alias-label-tertiary,#8a8a8a)'
             : 'var(--dsw-alias-state-warn-primary,#d97706)') + ';white-space:nowrap;';
         text.appendChild(note);
@@ -835,8 +864,12 @@ window.__ModuleLoader__.load({
             ? 'reopenDone'
             : action === 'become-creator'
               ? 'becomeCreatorDone'
-              : action === 'exclude' ? 'excludeDone' : 'includeDone';
-        notifySync(t(doneKey, { title }), true);
+              : action === 'exclude'
+                ? (data?.blocked
+                  ? 'excludeBlocked'
+                  : data?.removed === true ? 'excludeRemovedDone' : 'excludeDone')
+                : 'includeDone';
+        notifySync(t(doneKey, { title, reason: data?.blocked ?? '' }), true);
       } catch (error) {
         notifySync(t('actionFailed', { error: error?.message ?? String(error) }), false);
       } finally {
@@ -862,6 +895,25 @@ window.__ModuleLoader__.load({
       const time = new Date(value);
       if (Number.isNaN(time.getTime())) return value;
       return time.toLocaleString();
+    }
+
+    function formatRelativeTime(value) {
+      if (typeof value !== 'string' || value === '') return translate()('statusUnknown');
+      const time = new Date(value);
+      if (Number.isNaN(time.getTime())) return value;
+      const t = translate();
+      const elapsed = Math.max(0, Date.now() - time.getTime());
+      const minutes = Math.floor(elapsed / 60_000);
+      if (minutes < 1) return t('relativeJustNow');
+      if (minutes < 60) return t('relativeMinutes', { count: minutes });
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return t('relativeHours', { count: hours });
+      const days = Math.floor(hours / 24);
+      if (days < 30) return days === 1 ? t('relativeDay') : t('relativeDays', { count: days });
+      const months = Math.floor(days / 30);
+      if (months < 12) return months === 1 ? t('relativeMonth') : t('relativeMonths', { count: months });
+      const years = Math.max(1, Math.floor(days / 365));
+      return years === 1 ? t('relativeYear') : t('relativeYears', { count: years });
     }
 
     function updateTime(value) {
@@ -1231,7 +1283,9 @@ window.__ModuleLoader__.load({
             onClick: () => act(excluded ? 'include' : 'exclude'),
             onMouseEnter: hover, onMouseLeave: leave,
             style: itemStyle,
-          }, t(excluded ? 'includeWorkspace' : 'excludeWorkspace')),
+          }, t(excluded
+            ? 'includeWorkspace'
+            : isOwner ? 'excludeWorkspace' : 'excludeWorkspaceRemove')),
           !settling && isOwner && h('button', {
             type: 'button', role: 'menuitem',
             onClick: () => act('close'),
@@ -1922,10 +1976,17 @@ window.__ModuleLoader__.load({
               peer.dormant === true
                 ? h('span', { style: { fontSize: 11, color: secondary } }, t('statusPeerDormant'))
                 : null,
-              h('span', { style: { marginLeft: 'auto', fontSize: 12, color: secondary } },
+              peer.superseded === true
+                ? h('span', { style: { fontSize: 11, color: secondary } }, t('statusPeerSuperseded'))
+                : null,
+              h('span', {
+                style: { marginLeft: 'auto', fontSize: 12, color: secondary },
+                title: typeof peer.lastSeenAt === 'string' && peer.lastSeenAt !== ''
+                  ? formatTime(peer.lastSeenAt) : undefined,
+              },
                 t('statusPeerLastSeen', {
                   time: typeof peer.lastSeenAt === 'string' && peer.lastSeenAt !== ''
-                    ? formatTime(peer.lastSeenAt) : t('statusUnknown'),
+                    ? formatRelativeTime(peer.lastSeenAt) : t('statusUnknown'),
                 })),
             )));
 

@@ -125,8 +125,25 @@ export function apply(ctx, config) {
     }
   }
 
-  ctx.effect(() => ctx.on('session/flush', () => {
-    engine.scheduleFlushSync()
+  // Opening a cold session flushes it even when nothing was appended. Let the
+  // engine compare the durable event count with what it already exported, so
+  // merely viewing a conversation does not start another sync exchange.
+  ctx.effect(() => ctx.on('session/flush', (session) => {
+    const sessionId = session?.id
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    void engine.sessionFlushed(sessionId).catch((error) => {
+      log('warn', `could not inspect flushed session ${sessionId}: ${error?.message ?? String(error)}`)
+    })
+  }))
+
+  // The title service appends `session/title` as a standalone log-only event.
+  // No turn flush follows it, so without this trigger a new title would wait
+  // for an unrelated session event (or the daily fallback sync) to travel.
+  ctx.effect(() => ctx.on('session/event', (_session, event) => {
+    if (event?.type !== 'session/title') return
+    void engine.noteTitleChange().catch((error) => {
+      log('warn', `could not sync a title change: ${error?.message ?? String(error)}`)
+    })
   }))
 
   // Archiving and unarchiving are written to the workspace domain, not to a
@@ -167,7 +184,7 @@ export function apply(ctx, config) {
             action: {
               type: 'string',
               enum: ['status', 'sync', 'verify', 'update', 'map', 'relink', 'exclude', 'include', 'close', 'reopen', 'become_creator', 'forget'],
-              description: 'status: report; sync: run now; verify: compare event counts with peers; update: check GitHub Releases and install a newer version of this plugin now (it reloads in place when HMR is available, otherwise restart DSH); map: bind a workspace key to a local directory; relink: move a workspace mapping and re-point existing sessions; exclude/include: stop or resume syncing one workspace on this machine only (the exclusion is published so peers stop waiting for its ACK); close: creator-only, start a graceful close that drains peer pending increments before they delete their local copies (pass force:true to skip the drain); reopen: creator-only, re-open the set after a full upload; forget: drop a stale peer.',
+              description: 'status: report; sync: run now; verify: compare event counts with peers; update: check GitHub Releases and install a newer version of this plugin now (it reloads in place when HMR is available, otherwise restart DSH); map: bind a workspace key to a local directory; relink: move a workspace mapping and re-point existing sessions; exclude/include: exclude a workspace on this machine and include it again later. A participant exclude removes its local workspace copy immediately (like a creator close, but only on this machine) and publishes the exclusion so peers stop waiting for its ACK; on the creator it only stops syncing here and keeps the local copy. Include revives a removed participant workspace and re-imports its full history; close: creator-only, start a graceful close that drains peer pending increments before they delete their local copies (pass force:true to skip the drain); reopen: creator-only, re-open the set after a full upload; forget: drop a stale peer.',
             },
             key: { type: 'string', description: 'Workspace key for map/relink.' },
             path: { type: 'string', description: 'Local directory for map/relink.' },
